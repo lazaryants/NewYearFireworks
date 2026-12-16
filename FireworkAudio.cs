@@ -15,19 +15,19 @@ namespace NewYearFireworks
         private string tempDir;
         private bool disposed;
 
-        public FireworkAudio()
+        public FireworkAudio(double launchVolume = 0.35, double burstVolume = 0.75)
         {
             try
             {
                 tempDir = Path.Combine(Path.GetTempPath(),
                     "NewYearFireworks-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(tempDir);
-                AddVoice(launches, "launch1.wav", 0.35, 0.60);
-                AddVoice(launches, "launch2.wav", 0.35, 0.60);
-                AddVoice(bursts, "burst1.wav", 0.75, 1.45);
-                AddVoice(bursts, "burst2.wav", 0.75, 1.53);
-                AddVoice(bursts, "burst3.wav", 0.75, 1.61);
-                AddVoice(bursts, "burst4.wav", 0.75, 1.69);
+                AddVoice(launches, "launch1.wav", launchVolume, 0.60);
+                AddVoice(launches, "launch2.wav", launchVolume, 0.60);
+                AddVoice(bursts, "burst1.wav", burstVolume, 1.45);
+                AddVoice(bursts, "burst2.wav", burstVolume, 1.53);
+                AddVoice(bursts, "burst3.wav", burstVolume, 1.61);
+                AddVoice(bursts, "burst4.wav", burstVolume, 1.69);
             }
             catch (Exception ex)
             {
@@ -37,6 +37,7 @@ namespace NewYearFireworks
 
         private void AddVoice(List<Voice> group, string name, double volume, double duration)
         {
+            if (volume <= 0) return;
             try
             {
                 Assembly assembly = typeof(FireworkAudio).Assembly;
