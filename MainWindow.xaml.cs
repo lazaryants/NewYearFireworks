@@ -24,7 +24,7 @@ namespace NewYearFireworks
             IntPtr hWnd, int nIndex, int dwNewLong);
 
         private readonly Stopwatch clock = new Stopwatch();
-        private readonly FireworkSurface surface;
+        private readonly Action<double, double> updateEffect;
         private readonly FireworkAudio audio;
 
         private double previousTime;
@@ -38,12 +38,42 @@ namespace NewYearFireworks
 
             audio = new FireworkAudio();
 
-            surface = new FireworkSurface(audio)
+            string requested = null;
+            foreach (string arg in Environment.GetCommandLineArgs())
             {
-                IsHitTestVisible = false
-            };
+                if (arg.StartsWith("--effect=", StringComparison.OrdinalIgnoreCase))
+                    requested = arg.Substring(9);
+            }
 
-            Content = surface;
+            // Keep the original single-firework previews and add standalone
+            // holiday effects. Default: randomly select a family per session.
+            HolidayKind holiday;
+            bool isHoliday = Enum.TryParse(requested, true, out holiday) &&
+                Enum.IsDefined(typeof(HolidayKind), holiday);
+
+            if (string.IsNullOrEmpty(requested) ||
+                string.Equals(requested, "Random", StringComparison.OrdinalIgnoreCase))
+            {
+                int choice = new Random().Next(9);
+                isHoliday = choice >= 4;
+                if (isHoliday)
+                    holiday = (HolidayKind)(choice - 4);
+            }
+
+            if (isHoliday)
+            {
+                HolidaySurface surface = new HolidaySurface(holiday);
+                surface.IsHitTestVisible = false;
+                Content = surface;
+                updateEffect = surface.Update;
+            }
+            else
+            {
+                FireworkSurface surface = new FireworkSurface(audio);
+                surface.IsHitTestVisible = false;
+                Content = surface;
+                updateEffect = surface.Update;
+            }
 
             SourceInitialized += (s, e) =>
             {
@@ -82,7 +112,7 @@ namespace NewYearFireworks
             double dt = Math.Min(time - previousTime, 0.05);
             previousTime = time;
 
-            surface.Update(time, dt);
+            updateEffect(time, dt);
         }
     }
 
@@ -587,4 +617,391 @@ namespace NewYearFireworks
             dc.Pop();
         }
     }
+
+    internal enum HolidayKind
+    {
+        Snow, Confetti, GoldenRain, Santa, Greeting
+    }
+
+    // Lightweight, resolution-independent vector effects. All drawing stays
+    // inside the same non-activating transparent overlay.
+    internal sealed class HolidaySurface : FrameworkElement
+    {
+        private readonly HolidayKind kind;
+        private readonly Random random = new Random();
+        private readonly List<FestiveParticle> particles = new List<FestiveParticle>();
+        private readonly SolidColorBrush[] palette =
+        {
+            Brush(235, 57, 82), Brush(232, 167, 29), Brush(38, 147, 245),
+            Brush(30, 178, 112), Brush(168, 75, 222), Brush(255, 118, 42),
+            Brush(22, 179, 189)
+        };
+
+        private static readonly SolidColorBrush Gold = Brush(247, 193, 68);
+        private static readonly SolidColorBrush PaleGold = Brush(255, 238, 172);
+        private static readonly SolidColorBrush DarkGold = Brush(155, 88, 16);
+        private static readonly SolidColorBrush Dark = Brush(39, 45, 65);
+        private static readonly SolidColorBrush Ice = Brush(215, 239, 255);
+        private static readonly SolidColorBrush Red = Brush(190, 31, 51);
+        private static readonly SolidColorBrush LightRed = Brush(238, 58, 74);
+        private static readonly SolidColorBrush Brown = Brush(154, 92, 50);
+        private static readonly SolidColorBrush Cream = Brush(255, 221, 182);
+        private static readonly Pen SnowOutline = MakePen(Brush(84, 119, 153), 2.1);
+        private static readonly Pen SnowWhite = MakePen(Brushes.White, 1.1);
+        private static readonly Pen Outline = MakePen(Dark, 1.35);
+        private static readonly Pen GoldPen = MakePen(Gold, 2.5);
+        private static readonly Pen ReindeerPen = MakePen(Brown, 3.5);
+        private static readonly Pen AntlerPen = MakePen(DarkGold, 1.7);
+        private static readonly Pen Reins = MakePen(DarkGold, 1.1);
+        private static readonly Pen RainTail = MakePen(Brush(201, 130, 25), 1.5);
+        private static readonly Pen TextOutline = MakePen(Dark, 3.0);
+        private readonly DrawingGroup snowflake;
+        private Geometry greetingTitle, greetingSubtitle;
+        private double textWidth, textHeight;
+        private double elapsed;
+
+        private sealed class FestiveParticle
+        {
+            public double X, Y, VX, VY, Size, Angle, Spin, Phase;
+            public int Color, Shape;
+        }
+
+        public HolidaySurface(HolidayKind kind)
+        {
+            this.kind = kind;
+            snowflake = BuildSnowflake();
+
+            int count = kind == HolidayKind.Snow ? 115 :
+                        kind == HolidayKind.Confetti ? 155 :
+                        kind == HolidayKind.GoldenRain ? 115 :
+                        kind == HolidayKind.Greeting ? 28 : 25;
+
+            for (int i = 0; i < count; i++)
+            {
+                particles.Add(new FestiveParticle
+                {
+                    X = random.NextDouble(),
+                    Y = -0.9 + random.NextDouble() * 1.65,
+                    VX = -0.035 + random.NextDouble() * 0.07,
+                    VY = 0.10 + random.NextDouble() * 0.24,
+                    Size = 3 + random.NextDouble() * 9,
+                    Angle = random.NextDouble() * 360,
+                    Spin = -110 + random.NextDouble() * 220,
+                    Phase = random.NextDouble() * Math.PI * 2,
+                    Color = random.Next(palette.Length),
+                    Shape = random.Next(3)
+                });
+            }
+        }
+
+        private static SolidColorBrush Brush(byte r, byte g, byte b)
+        {
+            SolidColorBrush brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+            brush.Freeze();
+            return brush;
+        }
+
+        private static Pen MakePen(Brush brush, double thickness)
+        {
+            Pen pen = new Pen(brush, thickness);
+            pen.StartLineCap = PenLineCap.Round;
+            pen.EndLineCap = PenLineCap.Round;
+            pen.LineJoin = PenLineJoin.Round;
+            pen.Freeze();
+            return pen;
+        }
+
+        private static Geometry Polygon(params Point[] points)
+        {
+            StreamGeometry geometry = new StreamGeometry();
+            using (StreamGeometryContext ctx = geometry.Open())
+            {
+                ctx.BeginFigure(points[0], true, true);
+                for (int i = 1; i < points.Length; i++)
+                    ctx.LineTo(points[i], true, false);
+            }
+            geometry.Freeze();
+            return geometry;
+        }
+
+        private static void Line(DrawingContext dc, Pen pen,
+            double x1, double y1, double x2, double y2)
+        {
+            dc.DrawLine(pen, new Point(x1, y1), new Point(x2, y2));
+        }
+
+        private static void Oval(DrawingContext dc, Brush brush, Pen pen,
+            double x, double y, double rx, double ry)
+        {
+            dc.DrawEllipse(brush, pen, new Point(x, y), rx, ry);
+        }
+
+        private static void Star(DrawingContext dc, Brush brush, Pen pen,
+            double x, double y, double radius)
+        {
+            Point[] points = new Point[8];
+            for (int i = 0; i < points.Length; i++)
+            {
+                double a = i * Math.PI / 4 - Math.PI / 2;
+                double r = i % 2 == 0 ? radius : radius * 0.28;
+                points[i] = new Point(x + Math.Cos(a) * r, y + Math.Sin(a) * r);
+            }
+            dc.DrawGeometry(brush, pen, Polygon(points));
+        }
+
+        private static DrawingGroup BuildSnowflake()
+        {
+            DrawingGroup drawing = new DrawingGroup();
+            using (DrawingContext dc = drawing.Open())
+            {
+                foreach (Pen pen in new[] { SnowOutline, SnowWhite })
+                {
+                    for (int i = 0; i < 6; i++)
+                    {
+                        dc.PushTransform(new RotateTransform(i * 60));
+                        Line(dc, pen, 0, 0, 0, -10);
+                        Line(dc, pen, 0, -5.5, -3.1, -8.3);
+                        Line(dc, pen, 0, -5.5, 3.1, -8.3);
+                        dc.Pop();
+                    }
+                }
+            }
+            drawing.Freeze();
+            return drawing;
+        }
+
+        public void Update(double time, double dt)
+        {
+            elapsed = time;
+            if (ActualWidth <= 0 || ActualHeight <= 0)
+                return;
+
+            foreach (FestiveParticle p in particles)
+            {
+                if (kind == HolidayKind.Snow)
+                {
+                    p.X += (p.VX + 0.023 * Math.Sin(time * 1.6 + p.Phase)) * dt;
+                    p.Y += p.VY * 0.45 * dt;
+                    p.Angle += p.Spin * 0.12 * dt;
+                }
+                else if (kind == HolidayKind.Confetti)
+                {
+                    p.X += (p.VX + 0.035 * Math.Sin(time * 3 + p.Phase)) * dt;
+                    p.Y += p.VY * 1.15 * dt;
+                    p.Angle += p.Spin * dt;
+                }
+                else if (kind == HolidayKind.GoldenRain)
+                {
+                    p.X += p.VX * 0.16 * dt;
+                    p.Y += p.VY * 1.75 * dt;
+                }
+                if (p.X < -0.05) p.X += 1.1;
+                if (p.X > 1.05) p.X -= 1.1;
+                if (p.Y > 1.05) p.Y -= 1.15;
+            }
+            InvalidateVisual();
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            base.OnRender(dc);
+            double w = ActualWidth, h = ActualHeight;
+            if (w <= 0 || h <= 0) return;
+            double scale = Math.Max(0.5, Math.Min(w / 1400.0, h / 850.0));
+            double fade = Math.Max(0, Math.Min(1,
+                Math.Min(elapsed / 0.40, (5.0 - elapsed) / 0.65)));
+
+            dc.PushOpacity(fade);
+            switch (kind)
+            {
+                case HolidayKind.Snow:
+                    foreach (FestiveParticle p in particles)
+                    {
+                        if (p.Y < -0.04 || p.Y > 1.04) continue;
+                        dc.PushTransform(new TranslateTransform(p.X * w, p.Y * h));
+                        dc.PushTransform(new RotateTransform(p.Angle));
+                        double size = p.Size * scale / 8.0;
+                        dc.PushTransform(new ScaleTransform(size, size));
+                        dc.PushOpacity(0.62 + 0.25 * (1 + Math.Sin(p.Phase)) / 2);
+                        if (p.Shape == 0)
+                            Oval(dc, Ice, SnowOutline, 0, 0, 2.3, 2.3);
+                        else
+                            dc.DrawDrawing(snowflake);
+                        dc.Pop(); dc.Pop(); dc.Pop(); dc.Pop();
+                    }
+                    break;
+
+                case HolidayKind.Confetti:
+                    foreach (FestiveParticle p in particles)
+                    {
+                        if (p.Y < -0.04 || p.Y > 1.04) continue;
+                        double size = p.Size * scale * 0.9;
+                        double flip = 0.25 + 0.75 * Math.Abs(Math.Cos(elapsed * 5 + p.Phase));
+                        dc.PushTransform(new TranslateTransform(p.X * w, p.Y * h));
+                        dc.PushTransform(new RotateTransform(p.Angle));
+                        if (p.Shape == 0)
+                            dc.DrawRoundedRectangle(palette[p.Color], Outline,
+                                new Rect(-size * flip, -size * 0.45, size * 2 * flip, size * 0.9),
+                                1.3, 1.3);
+                        else if (p.Shape == 1)
+                            Oval(dc, palette[p.Color], Outline, 0, 0, size * flip * 0.55, size * 0.55);
+                        else
+                            dc.DrawGeometry(palette[p.Color], Outline, Polygon(
+                                new Point(0, -size), new Point(size * flip, size),
+                                new Point(-size * flip, size)));
+                        dc.Pop(); dc.Pop();
+                    }
+                    break;
+
+                case HolidayKind.GoldenRain:
+                    foreach (FestiveParticle p in particles)
+                    {
+                        if (p.Y < -0.04 || p.Y > 1.04) continue;
+                        double x = p.X * w, y = p.Y * h;
+                        double size = p.Size * scale * 0.45;
+                        dc.PushOpacity(0.55 + 0.4 * (1 + Math.Sin(elapsed * 2 + p.Phase)) / 2);
+                        Line(dc, RainTail, x - p.VX * 30 * scale, y - size * 4.5, x, y);
+                        Star(dc, PaleGold, RainTail, x, y, size);
+                        dc.Pop();
+                    }
+                    break;
+
+                case HolidayKind.Santa:
+                    DrawSantaFlight(dc, w, h);
+                    break;
+
+                case HolidayKind.Greeting:
+                    DrawGreeting(dc, w, h, scale);
+                    break;
+            }
+            dc.Pop();
+        }
+
+        private void DrawGreeting(DrawingContext dc, double w, double h, double scale)
+        {
+            // Cache outlined vector text, rebuilding only if the viewport changes.
+            if (greetingTitle == null || w != textWidth || h != textHeight)
+            {
+                textWidth = w; textHeight = h;
+                double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+                Typeface titleFace = new Typeface(new FontFamily("Segoe UI"),
+                    FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
+                Typeface subFace = new Typeface(new FontFamily("Segoe UI"),
+                    FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+                FormattedText title = new FormattedText("С Новым 2027 годом!",
+                    System.Globalization.CultureInfo.GetCultureInfo("ru-RU"),
+                    FlowDirection.LeftToRight, titleFace, Math.Max(20, Math.Min(86 * scale, w / 15)),
+                    Gold, dpi);
+                FormattedText sub = new FormattedText("Счастья, здоровья и удачи!",
+                    System.Globalization.CultureInfo.GetCultureInfo("ru-RU"),
+                    FlowDirection.LeftToRight, subFace, 32 * scale, PaleGold, dpi);
+                greetingTitle = title.BuildGeometry(new Point((w - title.Width) / 2, h * 0.40));
+                greetingSubtitle = sub.BuildGeometry(new Point((w - sub.Width) / 2, h * 0.40 + title.Height + 13 * scale));
+                greetingTitle.Freeze(); greetingSubtitle.Freeze();
+            }
+            foreach (FestiveParticle p in particles)
+            {
+                double a = p.Phase + elapsed * 0.22;
+                double x = w * 0.5 + Math.Cos(a) * w * (0.26 + p.Size * 0.009);
+                double y = h * 0.47 + Math.Sin(a) * h * (0.14 + p.Size * 0.009);
+                dc.PushOpacity(0.55 + 0.35 * (1 + Math.Sin(elapsed * 2 + p.Phase)) / 2);
+                Star(dc, PaleGold, RainTail, x, y, p.Size * scale);
+                dc.Pop();
+            }
+            dc.DrawGeometry(Gold, TextOutline, greetingTitle);
+            dc.DrawGeometry(Brushes.White, TextOutline, greetingSubtitle);
+        }
+
+        private void DrawSantaFlight(DrawingContext dc, double w, double h)
+        {
+            // The entire sleigh and reindeer cross the screen within five seconds.
+            double scale = Math.Min(w * 0.48 / 350.0, h * 0.30 / 125.0);
+            if (scale <= 0) return;
+            double t = Math.Max(0, Math.Min(1, elapsed / 5.0));
+            double x = -360 * scale + (w + 380 * scale) * t;
+            double y = h * 0.35 + Math.Sin(t * Math.PI * 2) * h * 0.045;
+            dc.PushTransform(new TranslateTransform(x, y));
+            dc.PushTransform(new ScaleTransform(scale, scale));
+
+            // A fading trail of small golden stars follows the sleigh.
+            for (int i = 0; i < particles.Count; i++)
+            {
+                FestiveParticle p = particles[i];
+                double trailX = -8 - i * 5.0;
+                double trailY = 55 + Math.Sin(p.Phase + elapsed * 2) * (8 + i * 0.7);
+                dc.PushOpacity(0.8 * (1.0 - i / (double)particles.Count));
+                Star(dc, PaleGold, RainTail, trailX, trailY, 2.2 + p.Size * 0.22);
+                dc.Pop();
+            }
+
+            // Curved sleigh runners and the red sleigh.
+            dc.DrawGeometry(null, GoldPen, Geometry.Parse("M 7,92 Q 15,103 39,103 L 107,103 Q 129,103 135,87 Q 137,80 130,80"));
+            Line(dc, GoldPen, 29, 84, 29, 102);
+            Line(dc, GoldPen, 91, 83, 91, 102);
+
+            // Gift sack, seated Father Frost and hat.
+            Oval(dc, Brush(112, 58, 36), Outline, 29, 52, 22, 29);
+            dc.DrawRoundedRectangle(palette[2], Outline, new Rect(11, 19, 19, 20), 2, 2);
+            Line(dc, GoldPen, 20, 19, 20, 39);
+            dc.DrawRoundedRectangle(palette[3], Outline, new Rect(30, 24, 19, 21), 2, 2);
+            Line(dc, GoldPen, 30, 33, 49, 33);
+            Oval(dc, Red, Outline, 67, 63, 25, 25);
+            Oval(dc, Cream, Outline, 71, 28, 14, 15);
+            Oval(dc, Brushes.White, Outline, 70, 43, 15, 18);
+            Oval(dc, Cream, null, 82, 33, 6, 4);
+            Oval(dc, Dark, null, 77, 25, 1.5, 1.5);
+            dc.DrawGeometry(LightRed, Outline, Polygon(new Point(54, 21),
+                new Point(62, -1), new Point(82, 4), new Point(90, 23)));
+            dc.DrawRoundedRectangle(Brushes.White, Outline, new Rect(53, 19, 38, 8), 4, 4);
+            Oval(dc, Brushes.White, Outline, 72, 0, 6, 6);
+            Line(dc, Outline, 78, 58, 100, 47);
+            Oval(dc, LightRed, Outline, 96, 50, 13, 7);
+            Oval(dc, Brushes.White, Outline, 108, 46, 6, 5);
+
+            dc.DrawGeometry(Red, Outline, Geometry.Parse(
+                "M 4,54 Q 25,72 71,70 L 116,58 Q 130,52 131,64 L 117,86 Q 109,94 82,94 L 27,94 Q 8,91 4,54 Z"));
+            dc.DrawGeometry(null, GoldPen, Geometry.Parse(
+                "M 9,66 Q 33,80 76,78 Q 106,75 121,65"));
+
+            // Two animated reindeer and harnesses.
+            Line(dc, Reins, 109, 46, 208, 45);
+            Line(dc, Reins, 109, 48, 303, 42);
+            DrawReindeer(dc, 169, 37, elapsed * 8.5);
+            DrawReindeer(dc, 263, 29, elapsed * 8.5 + 1.3);
+            dc.Pop(); dc.Pop();
+        }
+
+        private static void DrawReindeer(DrawingContext dc, double x, double y, double phase)
+        {
+            dc.PushTransform(new TranslateTransform(x, y));
+            Oval(dc, Brown, Outline, 22, 20, 25, 12);
+            Oval(dc, Cream, null, 29, 24, 14, 5);
+            Line(dc, ReindeerPen, 1, 18, -7, 9);
+            Line(dc, ReindeerPen, 37, 18, 47, 1);
+            Oval(dc, Brown, Outline, 49, 2, 10, 10);
+            Oval(dc, Brown, Outline, 58, 5, 9, 5);
+            Oval(dc, LightRed, Outline, 66, 5, 3, 3);
+            Oval(dc, Dark, null, 52, -1, 1.6, 1.6);
+            dc.DrawGeometry(Brown, Outline, Polygon(new Point(43, -4),
+                new Point(35, -10), new Point(40, 1)));
+            for (int i = 0; i < 2; i++)
+            {
+                double ax = 45 + i * 7;
+                Line(dc, AntlerPen, ax, -6, ax - 3, -23);
+                Line(dc, AntlerPen, ax - 2, -15, ax - 9, -21);
+                Line(dc, AntlerPen, ax - 2, -17, ax + 5, -25);
+            }
+            for (int i = 0; i < 4; i++)
+            {
+                double hip = i < 2 ? 9 : 36;
+                double swing = Math.Sin(phase + i * Math.PI * 0.8) * 11;
+                Line(dc, ReindeerPen, hip, 28, hip + swing, 40);
+                Line(dc, ReindeerPen, hip + swing, 40, hip + swing * 1.6 + 5, 49);
+            }
+            Line(dc, GoldPen, 41, 10, 43, 24);
+            Oval(dc, Gold, Outline, 43, 25, 3, 3);
+            dc.Pop();
+        }
+    }
+
 }
