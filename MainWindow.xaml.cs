@@ -6,6 +6,10 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using System.IO;
+using System.Xml.Serialization;
 
 namespace NewYearFireworks
 {
@@ -29,25 +33,24 @@ namespace NewYearFireworks
         private readonly BrandSurface brandSurface;
         private readonly HolidayChime chime;
         private FrameworkElement effectSurface;
+        private readonly DispatcherTimer watchdog = new DispatcherTimer();
+        private readonly Stopwatch startupClock = new Stopwatch();
 
         private double previousTime;
 
-        public MainWindow()
+        public MainWindow() : this(ProgramSettings.FromArguments(Environment.GetCommandLineArgs()))
+        {
+        }
+
+        internal MainWindow(ProgramSettings settings)
         {
             InitializeComponent();
 
             Width = SystemParameters.PrimaryScreenWidth;
             Height = SystemParameters.PrimaryScreenHeight;
 
-            string requested = null;
-            string requestedBrand = null;
-            foreach (string arg in Environment.GetCommandLineArgs())
-            {
-                if (arg.StartsWith("--effect=", StringComparison.OrdinalIgnoreCase))
-                    requested = arg.Substring(9);
-                else if (arg.StartsWith("--brand=", StringComparison.OrdinalIgnoreCase))
-                    requestedBrand = arg.Substring(8);
-            }
+            string requested = settings.Effect;
+            string requestedBrand = settings.Brand;
 
             BrandKind brand;
             if (!Enum.TryParse(requestedBrand, true, out brand) ||
@@ -83,12 +86,15 @@ namespace NewYearFireworks
                     effectSurface = surface;
                     updateEffect = surface.Update;
                 }
-                chime = new HolidayChime(holiday);
+                if (settings.SoundEnabled && settings.MusicVolume > 0)
+                    chime = new HolidayChime(holiday, settings.MusicVolume);
             }
             else
             {
-                audio = new FireworkAudio();
-                FireworkSurface surface = new FireworkSurface(audio);
+                audio = new FireworkAudio(
+                    settings.SoundEnabled ? settings.LaunchVolume / 100.0 : 0,
+                    settings.SoundEnabled ? settings.BurstVolume / 100.0 : 0);
+                FireworkSurface surface = new FireworkSurface(audio, requested);
                 effectSurface = surface;
                 updateEffect = surface.Update;
             }
@@ -126,15 +132,32 @@ namespace NewYearFireworks
                 // Start the five-second clock only after the overlay has
                 // a renderable viewport, not while WPF is still laying it out.
                 CompositionTarget.Rendering += RenderFrame;
+                startupClock.Start();
+                watchdog.Interval = TimeSpan.FromMilliseconds(250);
+                watchdog.Tick += WatchdogTick;
+                watchdog.Start();
             };
 
             Closed += (s, e) =>
             {
                 CompositionTarget.Rendering -= RenderFrame;
+                watchdog.Stop();
+                watchdog.Tick -= WatchdogTick;
+                startupClock.Stop();
                 clock.Stop();
                 if (audio != null) audio.Dispose();
                 if (chime != null) chime.Dispose();
             };
+        }
+
+        private void WatchdogTick(object sender, EventArgs e)
+        {
+            if ((clock.IsRunning && clock.Elapsed.TotalSeconds >= 5.0) ||
+                (!clock.IsRunning && startupClock.Elapsed.TotalSeconds >= 10.0))
+            {
+                Debug.WriteLine("NewYearFireworks: preview watchdog closing overlay");
+                Close();
+            }
         }
 
         private void RenderFrame(object sender, EventArgs e)
@@ -255,21 +278,14 @@ namespace NewYearFireworks
             public BurstKind Kind;
         }
 
-        public FireworkSurface(FireworkAudio audio)
+        public FireworkSurface(FireworkAudio audio, string requested = null)
         {
             this.audio = audio;
 
-            // Optional single-effect preview: --effect=Ring (etc.).
-            foreach (string arg in Environment.GetCommandLineArgs())
-            {
-                if (!arg.StartsWith("--effect=", StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                BurstKind parsed;
-                if (Enum.TryParse(arg.Substring(9), true, out parsed) &&
-                    Enum.IsDefined(typeof(BurstKind), parsed))
-                    previewKind = parsed;
-            }
+            BurstKind parsed;
+            if (Enum.TryParse(requested, true, out parsed) &&
+                Enum.IsDefined(typeof(BurstKind), parsed))
+                previewKind = parsed;
 
             brushes = new SolidColorBrush[colors.Length];
             glows = new RadialGradientBrush[colors.Length];
@@ -1168,7 +1184,7 @@ namespace NewYearFireworks
         private System.IO.MemoryStream stream;
         private System.Media.SoundPlayer player;
 
-        public HolidayChime(HolidayKind kind)
+        public HolidayChime(HolidayKind kind, int volume = 35)
         {
             try
             {
@@ -1198,7 +1214,7 @@ namespace NewYearFireworks
                         double bell = Math.Sin(2 * Math.PI * f * t) +
                             0.22 * Math.Sin(2 * Math.PI * f * 2.01 * t) * Math.Exp(-5 * t) +
                             0.10 * Math.Sin(2 * Math.PI * f * 3.0 * t) * Math.Exp(-8 * t);
-                        samples[start + k] += 0.16 * a * bell;
+                        samples[start + k] += 0.16 * (Math.Max(0, Math.Min(100, volume)) / 35.0) * a * bell;
                     }
                 }
                 stream = new System.IO.MemoryStream();
@@ -1480,6 +1496,451 @@ namespace NewYearFireworks
             Line(dc, GoldLine, 9, -9, 29 + sweep, 25);
             dc.DrawRoundedRectangle(Yellow, Edge, new Rect(20 + sweep, 23, 19, 5), 2, 2);
             dc.Pop();
+        }
+    }
+
+
+    // Settings are per Windows user; no administrative permissions needed.
+    public sealed class ProgramSettings
+    {
+        public string Brand { get; set; } = "None";
+        public string Effect { get; set; } = "Random";
+        public bool SoundEnabled { get; set; } = true;
+        public int LaunchVolume { get; set; } = 35;
+        public int BurstVolume { get; set; } = 75;
+        public int MusicVolume { get; set; } = 35;
+        public DateTime StartDate { get; set; } = new DateTime(2026, 12, 25);
+        public DateTime EndDate { get; set; } = new DateTime(2027, 1, 15);
+        public int MinInterval { get; set; } = 40;
+        public int MaxInterval { get; set; } = 80;
+
+        public static readonly string[] Brands =
+            { "None", "Arena76", "Padel", "Volleyball", "Beach", "Curling" };
+        public static readonly string[] Effects =
+            { "Random", "Fireworks", "Chrysanthemum", "Willow", "Palm", "Ring",
+              "Cascade", "Glitter", "Snow", "Confetti", "GoldenRain", "Santa",
+              "Greeting", "Sports" };
+
+        public static string SettingsPath
+        {
+            get
+            {
+                return Path.Combine(Environment.GetFolderPath(
+                    Environment.SpecialFolder.LocalApplicationData),
+                    "NewYearFireworks", "settings.xml");
+            }
+        }
+
+        private static string ValidChoice(string value, string[] allowed)
+        {
+            foreach (string item in allowed)
+                if (string.Equals(item, value, StringComparison.OrdinalIgnoreCase))
+                    return item;
+            return allowed[0];
+        }
+
+        internal void Normalize()
+        {
+            Brand = ValidChoice(Brand, Brands);
+            Effect = ValidChoice(Effect, Effects);
+            LaunchVolume = Math.Max(0, Math.Min(100, LaunchVolume));
+            BurstVolume = Math.Max(0, Math.Min(100, BurstVolume));
+            MusicVolume = Math.Max(0, Math.Min(100, MusicVolume));
+            MinInterval = Math.Max(1, Math.Min(1440, MinInterval));
+            MaxInterval = Math.Max(MinInterval, Math.Min(1440, MaxInterval));
+            StartDate = StartDate.Date;
+            EndDate = EndDate.Date;
+            if (EndDate < StartDate) EndDate = StartDate;
+        }
+
+        internal static ProgramSettings FromArguments(string[] args)
+        {
+            // Explicit command-line previews retain the old standalone defaults.
+            ProgramSettings result = new ProgramSettings();
+            foreach (string arg in args)
+            {
+                if (arg.StartsWith("--effect=", StringComparison.OrdinalIgnoreCase))
+                    result.Effect = arg.Substring(9);
+                else if (arg.StartsWith("--brand=", StringComparison.OrdinalIgnoreCase))
+                    result.Brand = arg.Substring(8);
+                else if (string.Equals(arg, "--mute", StringComparison.OrdinalIgnoreCase))
+                    result.SoundEnabled = false;
+            }
+            result.Normalize();
+            return result;
+        }
+
+        internal static ProgramSettings Load(out string error)
+        {
+            error = null;
+            try
+            {
+                if (!File.Exists(SettingsPath)) return new ProgramSettings();
+                using (FileStream file = File.OpenRead(SettingsPath))
+                {
+                    var serializer = new XmlSerializer(typeof(ProgramSettings));
+                    ProgramSettings result = (ProgramSettings)serializer.Deserialize(file);
+                    if (result == null) throw new InvalidDataException("Пустой файл настроек.");
+                    result.Normalize();
+                    return result;
+                }
+            }
+            catch (Exception ex)
+            {
+                error = "Не удалось прочитать настройки: " + ex.Message;
+                return new ProgramSettings();
+            }
+        }
+
+        internal void Save()
+        {
+            Normalize();
+            string target = SettingsPath;
+            Directory.CreateDirectory(Path.GetDirectoryName(target));
+            string temp = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                using (FileStream file = File.Create(temp))
+                    new XmlSerializer(typeof(ProgramSettings)).Serialize(file, this);
+                if (File.Exists(target))
+                    File.Replace(temp, target, null);
+                else
+                    File.Move(temp, target);
+            }
+            finally
+            {
+                try { if (File.Exists(temp)) File.Delete(temp); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+    }
+
+    internal sealed class SettingsWindow : Window
+    {
+        private static readonly Brush Ink = MakeBrush("#203044");
+        private static readonly Brush Secondary = MakeBrush("#52667A");
+        private static readonly Brush Accent = MakeBrush("#226C91");
+        private static readonly Brush Surface = MakeBrush("#F0F5F8");
+        private static readonly Brush BorderBrushColor = MakeBrush("#D9E3EA");
+        private readonly ComboBox brandBox;
+        private readonly ComboBox effectBox;
+        private readonly CheckBox soundBox;
+        private readonly Slider launchSlider, burstSlider, musicSlider;
+        private readonly DatePicker startPicker, endPicker;
+        private readonly TextBox minBox, maxBox;
+        private readonly Button previewButton, stopButton;
+        private readonly TextBlock status;
+        private MainWindow preview;
+        private ProgramSettings settings;
+
+        public SettingsWindow()
+        {
+            string loadError;
+            settings = ProgramSettings.Load(out loadError);
+            Title = "NewYearFireworks — настройки";
+            Width = 740; Height = 850;
+            MinWidth = 470; MinHeight = 480;
+            MaxHeight = Math.Max(480, SystemParameters.WorkArea.Height * 0.94);
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            Background = Surface;
+            FontFamily = new FontFamily("Segoe UI");
+            FontSize = 14;
+            Foreground = Ink;
+
+            DockPanel root = new DockPanel();
+            Border header = new Border
+            {
+                Background = MakeBrush("#183548"),
+                Padding = new Thickness(24, 18, 24, 18)
+            };
+            StackPanel head = new StackPanel();
+            head.Children.Add(new TextBlock
+            {
+                Text = "NewYearFireworks", FontSize = 25, FontWeight = FontWeights.Bold,
+                Foreground = Brushes.White
+            });
+            head.Children.Add(new TextBlock
+            {
+                Text = "Праздничные эффекты Windows   ·   v0.7",
+                Foreground = MakeBrush("#C6DEE9"), Margin = new Thickness(0, 5, 0, 0)
+            });
+            header.Child = head;
+            DockPanel.SetDock(header, Dock.Top);
+            root.Children.Add(header);
+
+            StackPanel footer = new StackPanel { Margin = new Thickness(18, 9, 18, 12) };
+            status = new TextBlock
+            {
+                Text = loadError ?? "Готово к предпросмотру. Автоматический режим пока не подключён.",
+                Foreground = Secondary, TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 7)
+            };
+            footer.Children.Add(status);
+            Button save = NewButton("Сохранить настройки", true);
+            save.Click += (sender, e) => SaveSettings();
+            footer.Children.Add(save);
+            DockPanel.SetDock(footer, Dock.Bottom);
+            root.Children.Add(footer);
+
+            StackPanel body = new StackPanel { Margin = new Thickness(18, 12, 18, 4) };
+            StackPanel visual = Section(body, "01  Предпросмотр",
+                "Выберите эффект и фирменный профиль. Предпросмотр работает независимо от дат.");
+            brandBox = Combo(ProgramSettings.Brands,
+                new[] { "Без брендирования", "Арена76", "Арена-Падел",
+                    "Арена-Волейбол", "Арена-Пляж", "Арена-Керлинг" }, settings.Brand);
+            effectBox = Combo(ProgramSettings.Effects,
+                new[] { "Случайный эффект", "Фейерверки — разные виды", "Хризантема",
+                    "Золотая ива", "Пальма", "Кольцо", "Каскад", "Мерцающий салют",
+                    "Снегопад", "Конфетти", "Золотой дождь", "Дед Мороз",
+                    "Новогоднее поздравление", "Спортивный эффект" }, settings.Effect);
+            AddField(visual, "Фирменный профиль", brandBox);
+            AddField(visual, "Праздничный эффект", effectBox);
+            StackPanel buttons = new StackPanel { Orientation = Orientation.Horizontal };
+            previewButton = NewButton("Запустить на 5 секунд", true);
+            stopButton = NewButton("Остановить", false);
+            stopButton.IsEnabled = false;
+            previewButton.Click += (sender, e) => StartPreview();
+            stopButton.Click += (sender, e) => { if (preview != null) preview.Close(); };
+            buttons.Children.Add(previewButton);
+            buttons.Children.Add(stopButton);
+            visual.Children.Add(buttons);
+            visual.Children.Add(Description("Анимация рисуется поверх рабочего стола и не перехватывает ввод."));
+
+            StackPanel audioPanel = Section(body, "02  Звуковое сопровождение",
+                "Изменения применяются при следующем предпросмотре.");
+            soundBox = new CheckBox
+            {
+                Content = "Включить звук", IsChecked = settings.SoundEnabled,
+                Margin = new Thickness(0, 3, 0, 9)
+            };
+            audioPanel.Children.Add(soundBox);
+            launchSlider = AddVolume(audioPanel, "Взлёт ракет", settings.LaunchVolume);
+            burstSlider = AddVolume(audioPanel, "Взрывы фейерверков", settings.BurstVolume);
+            musicSlider = AddVolume(audioPanel, "Праздничная музыка", settings.MusicVolume);
+            soundBox.Checked += (sender, e) => RefreshSound();
+            soundBox.Unchecked += (sender, e) => RefreshSound();
+            RefreshSound();
+
+            StackPanel schedule = Section(body, "03  Период работы",
+                "Подготовка к автоматическому режиму: эти параметры пока только сохраняются.");
+            startPicker = new DatePicker { SelectedDate = settings.StartDate };
+            endPicker = new DatePicker { SelectedDate = settings.EndDate };
+            AddField(schedule, "Дата начала", startPicker);
+            AddField(schedule, "Дата окончания (включительно)", endPicker);
+            minBox = new TextBox { Text = settings.MinInterval.ToString(), MaxLength = 4 };
+            maxBox = new TextBox { Text = settings.MaxInterval.ToString(), MaxLength = 4 };
+            AddField(schedule, "Минимальный интервал, минут", minBox);
+            AddField(schedule, "Максимальный интервал, минут", maxBox);
+            schedule.Children.Add(Description("Допустимый диапазон: 1–1440 минут. Автозапуска в этой версии нет."));
+
+            ScrollViewer scroll = new ScrollViewer
+            {
+                Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
+            root.Children.Add(scroll);
+            Content = root;
+            Closing += (sender, e) =>
+            {
+                if (preview != null) preview.Close();
+            };
+            PreviewKeyDown += (sender, e) =>
+            {
+                if (e.Key == System.Windows.Input.Key.Escape && preview != null)
+                { preview.Close(); e.Handled = true; }
+            };
+        }
+
+        private static Brush MakeBrush(string hex)
+        {
+            SolidColorBrush brush = new SolidColorBrush(
+                (Color)ColorConverter.ConvertFromString(hex));
+            brush.Freeze();
+            return brush;
+        }
+
+        private static TextBlock Description(string text)
+        {
+            return new TextBlock
+            {
+                Text = text, TextWrapping = TextWrapping.Wrap, Foreground = Secondary,
+                FontSize = 12, Margin = new Thickness(0, 4, 0, 8)
+            };
+        }
+
+        private static StackPanel Section(StackPanel body, string title, string description)
+        {
+            StackPanel content = new StackPanel();
+            content.Children.Add(new TextBlock
+            {
+                Text = title, FontSize = 17, FontWeight = FontWeights.SemiBold,
+                Foreground = Ink
+            });
+            content.Children.Add(Description(description));
+            body.Children.Add(new Border
+            {
+                Background = Brushes.White, BorderBrush = BorderBrushColor,
+                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(17, 13, 17, 12),
+                Margin = new Thickness(0, 0, 0, 11), Child = content
+            });
+            return content;
+        }
+
+        private static ComboBox Combo(string[] values, string[] labels, string selected)
+        {
+            ComboBox box = new ComboBox { MinHeight = 31, Padding = new Thickness(5) };
+            for (int i = 0; i < values.Length; i++)
+            {
+                ComboBoxItem item = new ComboBoxItem { Content = labels[i], Tag = values[i] };
+                box.Items.Add(item);
+                if (values[i] == selected) box.SelectedIndex = i;
+            }
+            if (box.SelectedIndex < 0) box.SelectedIndex = 0;
+            return box;
+        }
+
+        private static string Value(ComboBox box)
+        {
+            return (string)((ComboBoxItem)box.SelectedItem).Tag;
+        }
+
+        private static void AddField(StackPanel parent, string label, Control control)
+        {
+            Grid row = new Grid { Margin = new Thickness(0, 3, 0, 5) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.2, GridUnitType.Star) });
+            TextBlock text = new TextBlock
+            {
+                Text = label, VerticalAlignment = VerticalAlignment.Center,
+                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 10, 0)
+            };
+            control.MinHeight = 29;
+            Grid.SetColumn(control, 1);
+            row.Children.Add(text);
+            row.Children.Add(control);
+            parent.Children.Add(row);
+        }
+
+        private static Button NewButton(string title, bool primary)
+        {
+            return new Button
+            {
+                Content = title, Padding = new Thickness(14, 8, 14, 8),
+                Margin = new Thickness(0, 5, 8, 2),
+                Background = primary ? Accent : Brushes.White,
+                Foreground = primary ? Brushes.White : Ink,
+                BorderBrush = primary ? Accent : BorderBrushColor,
+                BorderThickness = new Thickness(1), FontWeight = FontWeights.SemiBold
+            };
+        }
+
+        private static Slider AddVolume(StackPanel parent, string label, int value)
+        {
+            Grid row = new Grid { Margin = new Thickness(0, 4, 0, 4) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
+            TextBlock text = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center };
+            Slider slider = new Slider
+            {
+                Minimum = 0, Maximum = 100, Value = value, TickFrequency = 5,
+                IsSnapToTickEnabled = true, VerticalAlignment = VerticalAlignment.Center
+            };
+            TextBlock number = new TextBlock
+            {
+                Text = value + "%", TextAlignment = TextAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            slider.ValueChanged += (sender, e) => number.Text = ((int)e.NewValue) + "%";
+            Grid.SetColumn(slider, 1);
+            Grid.SetColumn(number, 2);
+            row.Children.Add(text); row.Children.Add(slider); row.Children.Add(number);
+            parent.Children.Add(row);
+            return slider;
+        }
+
+        private void RefreshSound()
+        {
+            launchSlider.IsEnabled = burstSlider.IsEnabled = musicSlider.IsEnabled =
+                soundBox.IsChecked == true;
+        }
+
+        private ProgramSettings ReadPreview()
+        {
+            return new ProgramSettings
+            {
+                Brand = Value(brandBox), Effect = Value(effectBox),
+                SoundEnabled = soundBox.IsChecked == true,
+                LaunchVolume = (int)launchSlider.Value,
+                BurstVolume = (int)burstSlider.Value,
+                MusicVolume = (int)musicSlider.Value
+            };
+        }
+
+        private void SaveSettings()
+        {
+            int min, max;
+            if (!startPicker.SelectedDate.HasValue || !endPicker.SelectedDate.HasValue ||
+                endPicker.SelectedDate.Value.Date < startPicker.SelectedDate.Value.Date)
+            {
+                status.Text = "Проверьте даты: окончание не может быть раньше начала.";
+                return;
+            }
+            if (!int.TryParse(minBox.Text, out min) || !int.TryParse(maxBox.Text, out max) ||
+                min < 1 || max > 1440 || max < min)
+            {
+                status.Text = "Проверьте интервалы: от 1 до 1440 минут, максимум не меньше минимума.";
+                return;
+            }
+            ProgramSettings candidate = ReadPreview();
+            candidate.StartDate = startPicker.SelectedDate.Value.Date;
+            candidate.EndDate = endPicker.SelectedDate.Value.Date;
+            candidate.MinInterval = min;
+            candidate.MaxInterval = max;
+            try
+            {
+                candidate.Save();
+                settings = candidate;
+                status.Text = "Настройки сохранены: " + ProgramSettings.SettingsPath;
+            }
+            catch (Exception ex)
+            {
+                status.Text = "Не удалось сохранить настройки: " + ex.Message;
+            }
+        }
+
+        private void StartPreview()
+        {
+            if (preview != null) return;
+            try
+            {
+                ProgramSettings selected = ReadPreview();
+                preview = new MainWindow(selected) { Owner = this };
+                preview.Closed += (sender, e) =>
+                {
+                    preview = null;
+                    previewButton.IsEnabled = true;
+                    stopButton.IsEnabled = false;
+                    status.Text = "Предпросмотр завершён. Можно запустить следующий эффект.";
+                };
+                previewButton.IsEnabled = false;
+                stopButton.IsEnabled = true;
+                status.Text = "Предпросмотр: " + ((ComboBoxItem)effectBox.SelectedItem).Content;
+                preview.Show();
+            }
+            catch (Exception ex)
+            {
+                if (preview != null)
+                {
+                    try { preview.Close(); } catch (Exception) { }
+                    preview = null;
+                }
+                previewButton.IsEnabled = true;
+                stopButton.IsEnabled = false;
+                status.Text = "Не удалось запустить эффект: " + ex.Message;
+            }
         }
     }
 
