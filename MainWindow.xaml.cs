@@ -35,6 +35,7 @@ namespace NewYearFireworks
         private FrameworkElement effectSurface;
         private readonly DispatcherTimer watchdog = new DispatcherTimer();
         private readonly Stopwatch startupClock = new Stopwatch();
+        private System.Threading.EventWaitHandle previewStop;
 
         private double previousTime;
 
@@ -48,6 +49,9 @@ namespace NewYearFireworks
 
             Width = SystemParameters.PrimaryScreenWidth;
             Height = SystemParameters.PrimaryScreenHeight;
+
+            if (!string.IsNullOrEmpty(settings.PreviewId))
+                previewStop = System.Threading.EventWaitHandle.OpenExisting(PreviewEventName(settings.PreviewId));
 
             string requested = settings.Effect;
             string requestedBrand = settings.Brand;
@@ -147,11 +151,22 @@ namespace NewYearFireworks
                 clock.Stop();
                 if (audio != null) audio.Dispose();
                 if (chime != null) chime.Dispose();
+                if (previewStop != null) { previewStop.Dispose(); previewStop = null; }
             };
+        }
+
+        internal static string PreviewEventName(string id)
+        {
+            return @"Local\NewYearFireworks-preview-" + id;
         }
 
         private void WatchdogTick(object sender, EventArgs e)
         {
+            if (previewStop != null && previewStop.WaitOne(0))
+            {
+                Close();
+                return;
+            }
             if ((clock.IsRunning && clock.Elapsed.TotalSeconds >= 5.0) ||
                 (!clock.IsRunning && startupClock.Elapsed.TotalSeconds >= 10.0))
             {
@@ -1509,6 +1524,8 @@ namespace NewYearFireworks
         public int LaunchVolume { get; set; } = 35;
         public int BurstVolume { get; set; } = 75;
         public int MusicVolume { get; set; } = 35;
+        [XmlIgnore]
+        public string PreviewId { get; set; }
         public DateTime StartDate { get; set; } = new DateTime(2026, 12, 25);
         public DateTime EndDate { get; set; } = new DateTime(2027, 1, 15);
         public int MinInterval { get; set; } = 40;
@@ -1565,6 +1582,27 @@ namespace NewYearFireworks
                     result.Brand = arg.Substring(8);
                 else if (string.Equals(arg, "--mute", StringComparison.OrdinalIgnoreCase))
                     result.SoundEnabled = false;
+                else if (arg.StartsWith("--launch-volume=", StringComparison.OrdinalIgnoreCase))
+                {
+                    int value;
+                    if (int.TryParse(arg.Substring(16), out value)) result.LaunchVolume = value;
+                }
+                else if (arg.StartsWith("--burst-volume=", StringComparison.OrdinalIgnoreCase))
+                {
+                    int value;
+                    if (int.TryParse(arg.Substring(15), out value)) result.BurstVolume = value;
+                }
+                else if (arg.StartsWith("--music-volume=", StringComparison.OrdinalIgnoreCase))
+                {
+                    int value;
+                    if (int.TryParse(arg.Substring(15), out value)) result.MusicVolume = value;
+                }
+                else if (arg.StartsWith("--preview-id=", StringComparison.OrdinalIgnoreCase))
+                {
+                    Guid id;
+                    if (Guid.TryParseExact(arg.Substring(13), "N", out id))
+                        result.PreviewId = id.ToString("N");
+                }
             }
             result.Normalize();
             return result;
@@ -1631,7 +1669,12 @@ namespace NewYearFireworks
         private readonly TextBox minBox, maxBox;
         private readonly Button previewButton, stopButton;
         private readonly TextBlock status;
-        private MainWindow preview;
+        private Process preview;
+        private System.Threading.EventWaitHandle stopSignal;
+        private readonly DispatcherTimer previewPoll = new DispatcherTimer();
+        private DateTime previewStarted;
+        private bool stopRequested;
+        private DateTime stopDeadline;
         private ProgramSettings settings;
 
         public SettingsWindow()
@@ -1639,9 +1682,14 @@ namespace NewYearFireworks
             string loadError;
             settings = ProgramSettings.Load(out loadError);
             Title = "NewYearFireworks — настройки";
-            Width = 740; Height = 850;
-            MinWidth = 470; MinHeight = 480;
-            MaxHeight = Math.Max(480, SystemParameters.WorkArea.Height * 0.94);
+            Rect work = SystemParameters.WorkArea;
+            bool wide = work.Width >= 1000;
+            Width = Math.Min(wide ? 1050 : 720, work.Width * 0.94);
+            MaxWidth = work.Width;
+            MaxHeight = work.Height * 0.96;
+            MinWidth = Math.Min(wide ? 900 : 450, Width);
+            MinHeight = Math.Min(350, MaxHeight);
+            SizeToContent = SizeToContent.Height;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             Background = Surface;
             FontFamily = new FontFamily("Segoe UI");
@@ -1652,7 +1700,7 @@ namespace NewYearFireworks
             Border header = new Border
             {
                 Background = MakeBrush("#183548"),
-                Padding = new Thickness(24, 18, 24, 18)
+                Padding = new Thickness(22, 12, 22, 12)
             };
             StackPanel head = new StackPanel();
             head.Children.Add(new TextBlock
@@ -1662,14 +1710,14 @@ namespace NewYearFireworks
             });
             head.Children.Add(new TextBlock
             {
-                Text = "Праздничные эффекты Windows   ·   v0.7",
+                Text = "Праздничные эффекты Windows   ·   v0.7.1",
                 Foreground = MakeBrush("#C6DEE9"), Margin = new Thickness(0, 5, 0, 0)
             });
             header.Child = head;
             DockPanel.SetDock(header, Dock.Top);
             root.Children.Add(header);
 
-            StackPanel footer = new StackPanel { Margin = new Thickness(18, 9, 18, 12) };
+            StackPanel footer = new StackPanel { Margin = new Thickness(14, 5, 14, 8) };
             status = new TextBlock
             {
                 Text = loadError ?? "Готово к предпросмотру. Автоматический режим пока не подключён.",
@@ -1683,8 +1731,19 @@ namespace NewYearFireworks
             DockPanel.SetDock(footer, Dock.Bottom);
             root.Children.Add(footer);
 
-            StackPanel body = new StackPanel { Margin = new Thickness(18, 12, 18, 4) };
-            StackPanel visual = Section(body, "01  Предпросмотр",
+            Grid body = new Grid { Margin = new Thickness(14, 9, 14, 2) };
+            StackPanel leftColumn = new StackPanel();
+            StackPanel rightColumn = wide ? new StackPanel() : leftColumn;
+            body.Children.Add(leftColumn);
+            if (wide)
+            {
+                body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+                body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                Grid.SetColumn(rightColumn, 2);
+                body.Children.Add(rightColumn);
+            }
+            StackPanel visual = Section(leftColumn, "01  Предпросмотр",
                 "Выберите эффект и фирменный профиль. Предпросмотр работает независимо от дат.");
             brandBox = Combo(ProgramSettings.Brands,
                 new[] { "Без брендирования", "Арена76", "Арена-Падел",
@@ -1696,18 +1755,18 @@ namespace NewYearFireworks
                     "Новогоднее поздравление", "Спортивный эффект" }, settings.Effect);
             AddField(visual, "Фирменный профиль", brandBox);
             AddField(visual, "Праздничный эффект", effectBox);
-            StackPanel buttons = new StackPanel { Orientation = Orientation.Horizontal };
+            WrapPanel buttons = new WrapPanel { Orientation = Orientation.Horizontal };
             previewButton = NewButton("Запустить на 5 секунд", true);
             stopButton = NewButton("Остановить", false);
             stopButton.IsEnabled = false;
             previewButton.Click += (sender, e) => StartPreview();
-            stopButton.Click += (sender, e) => { if (preview != null) preview.Close(); };
+            stopButton.Click += (sender, e) => StopPreview();
             buttons.Children.Add(previewButton);
             buttons.Children.Add(stopButton);
             visual.Children.Add(buttons);
             visual.Children.Add(Description("Анимация рисуется поверх рабочего стола и не перехватывает ввод."));
 
-            StackPanel audioPanel = Section(body, "02  Звуковое сопровождение",
+            StackPanel audioPanel = Section(leftColumn, "02  Звуковое сопровождение",
                 "Изменения применяются при следующем предпросмотре.");
             soundBox = new CheckBox
             {
@@ -1722,7 +1781,7 @@ namespace NewYearFireworks
             soundBox.Unchecked += (sender, e) => RefreshSound();
             RefreshSound();
 
-            StackPanel schedule = Section(body, "03  Период работы",
+            StackPanel schedule = Section(rightColumn, "03  Период работы",
                 "Подготовка к автоматическому режиму: эти параметры пока только сохраняются.");
             startPicker = new DatePicker { SelectedDate = settings.StartDate };
             endPicker = new DatePicker { SelectedDate = settings.EndDate };
@@ -1741,14 +1800,29 @@ namespace NewYearFireworks
             };
             root.Children.Add(scroll);
             Content = root;
+            previewPoll.Interval = TimeSpan.FromMilliseconds(200);
+            previewPoll.Tick += PollPreview;
             Closing += (sender, e) =>
             {
-                if (preview != null) preview.Close();
+                previewPoll.Stop();
+                if (preview != null)
+                {
+                    try
+                    {
+                        if (stopSignal != null) stopSignal.Set();
+                        if (!preview.WaitForExit(1500))
+                            preview.Kill();
+                    }
+                    catch (Exception ex) { ProgramLog.Write(ex.ToString()); }
+                    preview.Dispose();
+                    preview = null;
+                }
+                if (stopSignal != null) { stopSignal.Dispose(); stopSignal = null; }
             };
             PreviewKeyDown += (sender, e) =>
             {
                 if (e.Key == System.Windows.Input.Key.Escape && preview != null)
-                { preview.Close(); e.Handled = true; }
+                { StopPreview(); e.Handled = true; }
             };
         }
 
@@ -1765,7 +1839,7 @@ namespace NewYearFireworks
             return new TextBlock
             {
                 Text = text, TextWrapping = TextWrapping.Wrap, Foreground = Secondary,
-                FontSize = 12, Margin = new Thickness(0, 4, 0, 8)
+                FontSize = 12, Margin = new Thickness(0, 3, 0, 5)
             };
         }
 
@@ -1782,8 +1856,8 @@ namespace NewYearFireworks
             {
                 Background = Brushes.White, BorderBrush = BorderBrushColor,
                 BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(9),
-                Padding = new Thickness(17, 13, 17, 12),
-                Margin = new Thickness(0, 0, 0, 11), Child = content
+                Padding = new Thickness(13, 9, 13, 8),
+                Margin = new Thickness(0, 0, 0, 8), Child = content
             });
             return content;
         }
@@ -1808,7 +1882,7 @@ namespace NewYearFireworks
 
         private static void AddField(StackPanel parent, string label, Control control)
         {
-            Grid row = new Grid { Margin = new Thickness(0, 3, 0, 5) };
+            Grid row = new Grid { Margin = new Thickness(0, 2, 0, 3) };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.2, GridUnitType.Star) });
             TextBlock text = new TextBlock
@@ -1842,7 +1916,7 @@ namespace NewYearFireworks
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
-            TextBlock text = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center };
+            TextBlock text = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
             Slider slider = new Slider
             {
                 Minimum = 0, Maximum = 100, Value = value, TickFrequency = 5,
@@ -1917,31 +1991,103 @@ namespace NewYearFireworks
             try
             {
                 ProgramSettings selected = ReadPreview();
-                preview = new MainWindow(selected) { Owner = this };
-                preview.Closed += (sender, e) =>
+                string id = Guid.NewGuid().ToString("N");
+                stopSignal = new System.Threading.EventWaitHandle(false,
+                    System.Threading.EventResetMode.ManualReset, MainWindow.PreviewEventName(id));
+                string args = "--effect=" + selected.Effect + " --brand=" + selected.Brand +
+                    " --launch-volume=" + selected.LaunchVolume +
+                    " --burst-volume=" + selected.BurstVolume +
+                    " --music-volume=" + selected.MusicVolume +
+                    " --preview-id=" + id + (selected.SoundEnabled ? "" : " --mute");
+                string exe = System.Reflection.Assembly.GetExecutingAssembly().Location;
+                ProgramLog.Write("Starting preview: " + args);
+                preview = Process.Start(new ProcessStartInfo
                 {
-                    preview = null;
-                    previewButton.IsEnabled = true;
-                    stopButton.IsEnabled = false;
-                    status.Text = "Предпросмотр завершён. Можно запустить следующий эффект.";
-                };
+                    FileName = exe, Arguments = args, UseShellExecute = false,
+                    WorkingDirectory = Path.GetDirectoryName(exe)
+                });
+                if (preview == null) throw new InvalidOperationException("Процесс не запущен.");
+                previewStarted = DateTime.UtcNow;
+                stopRequested = false;
                 previewButton.IsEnabled = false;
                 stopButton.IsEnabled = true;
                 status.Text = "Предпросмотр: " + ((ComboBoxItem)effectBox.SelectedItem).Content;
-                preview.Show();
+                previewPoll.Start();
             }
             catch (Exception ex)
             {
-                if (preview != null)
-                {
-                    try { preview.Close(); } catch (Exception) { }
-                    preview = null;
-                }
-                previewButton.IsEnabled = true;
-                stopButton.IsEnabled = false;
-                status.Text = "Не удалось запустить эффект: " + ex.Message;
+                ProgramLog.Write(ex.ToString());
+                FinishPreview("Не удалось запустить эффект: " + ex.Message);
             }
+        }
+
+        private void StopPreview()
+        {
+            if (preview == null || stopRequested) return;
+            stopRequested = true;
+            stopDeadline = DateTime.UtcNow.AddSeconds(2);
+            stopButton.IsEnabled = false;
+            status.Text = "Остановка предпросмотра…";
+            try { if (stopSignal != null) stopSignal.Set(); }
+            catch (Exception ex) { ProgramLog.Write(ex.ToString()); }
+        }
+
+        private void PollPreview(object sender, EventArgs e)
+        {
+            if (preview == null) { previewPoll.Stop(); return; }
+            try
+            {
+                if (preview.HasExited)
+                {
+                    int code = preview.ExitCode;
+                    ProgramLog.Write("Preview exited: " + code);
+                    FinishPreview(code == 0
+                        ? (stopRequested ? "Предпросмотр остановлен." : "Предпросмотр завершён. Можно запустить следующий эффект.")
+                        : "Ошибка эффекта (код " + code + "). Журнал: " + ProgramLog.LogPath);
+                }
+                else if ((stopRequested && DateTime.UtcNow >= stopDeadline) ||
+                         DateTime.UtcNow - previewStarted > TimeSpan.FromSeconds(20))
+                {
+                    preview.Kill();
+                    ProgramLog.Write("Preview forced to stop after timeout");
+                    FinishPreview("Предпросмотр остановлен по тайм-ауту. Журнал: " + ProgramLog.LogPath);
+                }
+            }
+            catch (Exception ex)
+            {
+                ProgramLog.Write(ex.ToString());
+                FinishPreview("Ошибка предпросмотра: " + ex.Message);
+            }
+        }
+
+        private void FinishPreview(string message)
+        {
+            previewPoll.Stop();
+            if (preview != null) { preview.Dispose(); preview = null; }
+            if (stopSignal != null) { stopSignal.Dispose(); stopSignal = null; }
+            previewButton.IsEnabled = true;
+            stopButton.IsEnabled = false;
+            status.Text = message;
         }
     }
 
+    internal static class ProgramLog
+    {
+        internal static string LogPath
+        {
+            get { return Path.Combine(Path.GetDirectoryName(ProgramSettings.SettingsPath), "preview.log"); }
+        }
+
+        internal static void Write(string message)
+        {
+            try
+            {
+                string path = LogPath;
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                File.AppendAllText(path, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") +
+                    " [" + Process.GetCurrentProcess().Id + "] " + message + Environment.NewLine);
+            }
+            catch (Exception) { }
+        }
+    }
 }
