@@ -8,6 +8,7 @@
     <OutputType>WinExe</OutputType>
     <RootNamespace>NewYearFireworks</RootNamespace>
     <AssemblyName>NewYearFireworks</AssemblyName>
+    <ApplicationIcon>Assets\NewYearFireworks.ico</ApplicationIcon>
     <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
     <FileAlignment>512</FileAlignment>
     <ProjectTypeGuids>{60dc8134-eba5-43b8-bcc9-bb4bc16c2548};{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}</ProjectTypeGuids>
@@ -100,6 +101,7 @@
   
   <ItemGroup>
     <Compile Include="FireworkAudio.cs" />
+    <Resource Include="Assets\NewYearFireworks.ico" />
 
     <EmbeddedResource Include="Sounds\burst1.wav" />
     <EmbeddedResource Include="Sounds\burst2.wav" />

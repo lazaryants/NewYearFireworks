@@ -1673,6 +1673,9 @@ namespace NewYearFireworks
         private readonly Button scheduleButton, pauseButton;
         private readonly DispatcherTimer scheduleTimer = new DispatcherTimer();
         private readonly Random scheduleRandom = new Random();
+        private readonly List<string> automaticBag = new List<string>();
+        private string lastAutomaticEffect;
+        private System.Drawing.Icon trayIcon;
         private System.Windows.Forms.NotifyIcon tray;
         private System.Windows.Forms.ContextMenuStrip trayMenu;
         private System.Windows.Forms.ToolStripMenuItem trayPause, trayPreview;
@@ -1694,6 +1697,7 @@ namespace NewYearFireworks
             string loadError;
             settings = ProgramSettings.Load(out loadError);
             Title = "NewYearFireworks — настройки";
+            Icon = System.Windows.Media.Imaging.BitmapFrame.Create(IconUri);
             Rect work = SystemParameters.WorkArea;
             bool wide = work.Width >= 1000;
             Width = Math.Min(wide ? 1050 : 720, work.Width * 0.94);
@@ -1722,7 +1726,7 @@ namespace NewYearFireworks
             });
             head.Children.Add(new TextBlock
             {
-                Text = "Праздничные эффекты Windows   ·   v0.8",
+                Text = "Праздничные эффекты Windows   ·   v0.8.1",
                 Foreground = MakeBrush("#C6DEE9"), Margin = new Thickness(0, 5, 0, 0)
             });
             header.Child = head;
@@ -1774,7 +1778,7 @@ namespace NewYearFireworks
                     "Снегопад", "Конфетти", "Золотой дождь", "Дед Мороз",
                     "Новогоднее поздравление", "Спортивный эффект" }, settings.Effect);
             AddField(visual, "Фирменный профиль", brandBox);
-            AddField(visual, "Праздничный эффект", effectBox);
+            AddField(visual, "Эффект предпросмотра", effectBox);
             WrapPanel buttons = new WrapPanel { Orientation = Orientation.Horizontal };
             previewButton = NewButton("Запустить на 5 секунд", true);
             stopButton = NewButton("Остановить", false);
@@ -1811,9 +1815,9 @@ namespace NewYearFireworks
             maxBox = new TextBox { Text = settings.MaxInterval.ToString(), MaxLength = 4 };
             AddField(schedule, "Минимальный интервал, минут", minBox);
             AddField(schedule, "Максимальный интервал, минут", maxBox);
-            schedule.Children.Add(Description("Интервал: 1–1440 минут. Даты включительно. Автоматический режим использует сохранённый при включении профиль и эффект."));
+            schedule.Children.Add(Description("Интервал: 1–1440 минут. Даты включительно. Автоматический режим использует сохранённый профиль, а эффекты выбирает случайно."));
             StackPanel automatic = Section(rightColumn, "04  Автоматический режим",
-                "Включите режим вручную. После закрытия программы он прекращается.");
+                "Случайные эффекты без повторения подряд. Профиль остаётся неизменным.");
             scheduleStatus = new TextBlock
             {
                 Text = "Автоматический режим выключен.",
@@ -1853,6 +1857,7 @@ namespace NewYearFireworks
                 previewPoll.Stop();
                 if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; }
                 if (trayMenu != null) { trayMenu.Dispose(); trayMenu = null; }
+                if (trayIcon != null) { trayIcon.Dispose(); trayIcon = null; }
                 if (preview != null)
                 {
                     try
@@ -2034,6 +2039,8 @@ namespace NewYearFireworks
                 settings = candidate;
                 if (schedulerEnabled)
                 {
+                    if (activeSchedule == null || activeSchedule.Brand != candidate.Brand)
+                        automaticBag.Clear();
                     activeSchedule = candidate;
                     PlanNext();
                 }
@@ -2059,7 +2066,8 @@ namespace NewYearFireworks
                 string id = Guid.NewGuid().ToString("N");
                 stopSignal = new System.Threading.EventWaitHandle(false,
                     System.Threading.EventResetMode.ManualReset, MainWindow.PreviewEventName(id));
-                string args = "--effect=" + selected.Effect + " --brand=" + selected.Brand +
+                string effect = automatic ? ChooseAutomaticEffect(selected.Brand) : selected.Effect;
+                string args = "--effect=" + effect + " --brand=" + selected.Brand +
                     " --launch-volume=" + selected.LaunchVolume +
                     " --burst-volume=" + selected.BurstVolume +
                     " --music-volume=" + selected.MusicVolume +
@@ -2076,7 +2084,7 @@ namespace NewYearFireworks
                 stopRequested = false;
                 previewButton.IsEnabled = false;
                 stopButton.IsEnabled = true;
-                status.Text = automatic ? "Автоматический эффект: " + selected.Effect :
+                status.Text = automatic ? "Автоматический эффект: " + effect :
                     "Предпросмотр: " + ((ComboBoxItem)effectBox.SelectedItem).Content;
                 if (trayPreview != null) trayPreview.Enabled = false;
                 previewPoll.Start();
@@ -2162,6 +2170,7 @@ namespace NewYearFireworks
                 return;
             }
             activeSchedule = candidate;
+            automaticBag.Clear();
             schedulerEnabled = true;
             scheduleButton.IsEnabled = false;
             pauseButton.IsEnabled = true;
@@ -2184,15 +2193,33 @@ namespace NewYearFireworks
             ProgramLog.Write("Automatic mode paused");
         }
 
+        private string ChooseAutomaticEffect(string brand)
+        {
+            if (automaticBag.Count == 0)
+            {
+                automaticBag.AddRange(new[] { "Fireworks", "Snow", "Confetti",
+                    "GoldenRain", "Santa", "Greeting" });
+                if (brand != "None") automaticBag.Add("Sports");
+            }
+            // Sample without replacement; also prevent a repeat at cycle boundaries.
+            int index = scheduleRandom.Next(automaticBag.Count);
+            if (automaticBag.Count > 1 && automaticBag[index] == lastAutomaticEffect)
+                index = (index + 1 + scheduleRandom.Next(automaticBag.Count - 1)) % automaticBag.Count;
+            string effect = automaticBag[index];
+            automaticBag.RemoveAt(index);
+            lastAutomaticEffect = effect;
+            return effect;
+        }
+
         private void PlanNext()
         {
             nextRun = null;
             if (!schedulerEnabled || activeSchedule == null) return;
             DateTime today = DateTime.Today;
             if (today < activeSchedule.StartDate || today > activeSchedule.EndDate) return;
-            int minutes = scheduleRandom.Next(activeSchedule.MinInterval,
-                activeSchedule.MaxInterval + 1);
-            nextRun = DateTimeOffset.Now.AddMinutes(minutes);
+            int seconds = scheduleRandom.Next(activeSchedule.MinInterval * 60,
+                activeSchedule.MaxInterval * 60 + 1);
+            nextRun = DateTimeOffset.Now.AddSeconds(seconds);
             ProgramLog.Write("Next automatic effect: " + nextRun.Value.ToString("o"));
         }
 
@@ -2258,6 +2285,8 @@ namespace NewYearFireworks
                 tray.Text = value.Length > 63 ? value.Substring(0, 63) : value;
         }
 
+        private static readonly Uri IconUri = new Uri("pack://application:,,,/NewYearFireworks;component/Assets/NewYearFireworks.ico", UriKind.Absolute);
+
         private void CreateTray()
         {
             try
@@ -2267,7 +2296,7 @@ namespace NewYearFireworks
                     Dispatcher.BeginInvoke(new Action(RestoreFromTray)));
                 trayPreview = new System.Windows.Forms.ToolStripMenuItem("Показать эффект сейчас");
                 trayPreview.Click += (s, e) => Dispatcher.BeginInvoke(new Action(() =>
-                    StartEffect(schedulerEnabled && activeSchedule != null ? activeSchedule : ReadPreview(), false)));
+                    StartEffect(ReadPreview(), false)));
                 trayMenu.Items.Add(trayPreview);
                 trayPause = new System.Windows.Forms.ToolStripMenuItem("Включить автоматический режим");
                 trayPause.Click += (s, e) => Dispatcher.BeginInvoke(new Action(() =>
@@ -2277,9 +2306,12 @@ namespace NewYearFireworks
                 trayMenu.Items.Add(trayPause);
                 trayMenu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
                 trayMenu.Items.Add("Выход", null, (s, e) => Dispatcher.BeginInvoke(new Action(Close)));
+                using (Stream stream = Application.GetResourceStream(IconUri).Stream)
+                using (var icon = new System.Drawing.Icon(stream, System.Windows.Forms.SystemInformation.SmallIconSize))
+                    trayIcon = (System.Drawing.Icon)icon.Clone();
                 tray = new System.Windows.Forms.NotifyIcon
                 {
-                    Icon = System.Drawing.SystemIcons.Application,
+                    Icon = trayIcon,
                     Text = "NewYearFireworks — настройки",
                     ContextMenuStrip = trayMenu,
                     Visible = true
@@ -2291,6 +2323,7 @@ namespace NewYearFireworks
                 ProgramLog.Write("Tray initialization: " + ex);
                 if (tray != null) { tray.Dispose(); tray = null; }
                 if (trayMenu != null) { trayMenu.Dispose(); trayMenu = null; }
+                if (trayIcon != null) { trayIcon.Dispose(); trayIcon = null; }
                 trayPause = trayPreview = null;
             }
         }
