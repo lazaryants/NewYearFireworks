@@ -1,0 +1,51 @@
+name: Windows Release build
+
+on:
+  push:
+    branches: [dev, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build .NET Framework 4.8 Release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $msbuild = & $vswhere -latest -products '*' -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          if (-not $msbuild) { throw 'MSBuild not found' }
+          & $msbuild NewYearFireworks.csproj /t:Rebuild /p:Configuration=Release /p:Platform=AnyCPU /m /verbosity:minimal
+          if ($LASTEXITCODE -ne 0) { throw "MSBuild failed: $LASTEXITCODE" }
+          if (-not (Test-Path 'bin\Release\NewYearFireworks.exe')) { throw 'EXE not built' }
+          if (-not (Test-Path 'bin\Release\NewYearFireworks.exe.config')) { throw 'Config not built' }
+      - name: Package portable build and installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path 'bin\Release\NewYearFireworks.exe','bin\Release\NewYearFireworks.exe.config','README.md' -DestinationPath 'dist\NewYearFireworks-Portable-1.0.0-rc1.zip' -Force
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) { throw 'Inno Setup compiler not found' }
+          & $iscc 'installer\NewYearFireworks.iss'
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
+          if (-not (Test-Path 'dist\NewYearFireworks-Setup-1.0.0-rc1.exe')) { throw 'Installer not built' }
+          Get-ChildItem dist -File | ForEach-Object {
+            $hash = Get-FileHash $_.FullName -Algorithm SHA256
+            "$($hash.Hash.ToLowerInvariant())  $($_.Name)"
+          } | Set-Content 'dist\SHA256SUMS.txt' -Encoding ascii
+      - name: Upload unsigned test packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: NewYearFireworks-1.0.0-rc1
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14

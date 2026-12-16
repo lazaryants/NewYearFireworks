@@ -12,6 +12,23 @@ namespace NewYearFireworks
         protected override void OnStartup(StartupEventArgs e)
         {
             base.OnStartup(e);
+            if (Array.Exists(e.Args, arg => string.Equals(arg,
+                "--remove-autostart", StringComparison.OrdinalIgnoreCase)))
+            {
+                try
+                {
+                    StartupTask.RemoveIfPresent();
+                    Shutdown(0);
+                }
+                catch (Exception ex)
+                {
+                    ProgramLog.Write("Uninstall startup cleanup: " + ex);
+                    MessageBox.Show("Не удалось удалить задачу автозагрузки. Удалите её в планировщике Windows вручную.\n" + ex.Message,
+                        "NewYearFireworks", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    Shutdown(1);
+                }
+                return;
+            }
             DispatcherUnhandledException += (sender, args) =>
             {
                 ProgramLog.Write("Unhandled UI exception: " + args.Exception);

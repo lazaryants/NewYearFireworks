@@ -1780,7 +1780,7 @@ namespace NewYearFireworks
             });
             head.Children.Add(new TextBlock
             {
-                Text = "Праздничные эффекты Windows   ·   v0.9",
+                Text = "Праздничные эффекты Windows   ·   v1.0 RC1",
                 Foreground = MakeBrush("#C6DEE9"), Margin = new Thickness(0, 5, 0, 0)
             });
             header.Child = head;
@@ -2549,6 +2549,11 @@ namespace NewYearFireworks
         {
             string output;
             return Run("/Query /TN \"" + Name + "\"", out output) == 0;
+        }
+
+        internal static void RemoveIfPresent()
+        {
+            if (Exists()) Remove();
         }
 
         internal static void Remove()
