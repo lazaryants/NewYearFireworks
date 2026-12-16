@@ -115,11 +115,13 @@ namespace NewYearFireworks
         private readonly RadialGradientBrush[] glows;
         private readonly Pen[] trailPens;
 
-        private const int TrailSamples = 6;
+        private const int TrailSamples = 10;
         private const double TrailSampleInterval = 0.032;
         private const int MaxParticles = 2200;
         private readonly Pen[,] particleTrailPens;
         private readonly List<BurstKind> burstBag = new List<BurstKind>();
+        private readonly BurstKind? previewKind;
+        private int launches;
 
         private enum BurstKind
         {
@@ -128,6 +130,9 @@ namespace NewYearFireworks
 
         private BurstKind NextBurstKind()
         {
+            if (previewKind.HasValue)
+                return previewKind.Value;
+
             if (burstBag.Count == 0)
                 burstBag.AddRange((BurstKind[])Enum.GetValues(typeof(BurstKind)));
 
@@ -174,6 +179,18 @@ namespace NewYearFireworks
         public FireworkSurface(FireworkAudio audio)
         {
             this.audio = audio;
+
+            // Optional single-effect preview: --effect=Ring (etc.).
+            foreach (string arg in Environment.GetCommandLineArgs())
+            {
+                if (!arg.StartsWith("--effect=", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                BurstKind parsed;
+                if (Enum.TryParse(arg.Substring(9), true, out parsed) &&
+                    Enum.IsDefined(typeof(BurstKind), parsed))
+                    previewKind = parsed;
+            }
 
             brushes = new SolidColorBrush[colors.Length];
             glows = new RadialGradientBrush[colors.Length];
@@ -226,12 +243,11 @@ namespace NewYearFireworks
                 return;
 
             // Запуск ракет со случайными интервалами.
-            if (time >= nextLaunch && time < 3.0)
+            if (time >= nextLaunch && time < 3.0 &&
+                launches < (previewKind.HasValue ? 1 : 4))
             {
                 LaunchRocket();
-
-                nextLaunch = time + 0.30
-                    + random.NextDouble() * 0.16;
+                nextLaunch = time + 0.66 + random.NextDouble() * 0.12;
             }
 
             // Движение ракет.
@@ -290,19 +306,32 @@ namespace NewYearFireworks
 
         private void LaunchRocket()
         {
+            // Separate the bursts horizontally and vertically instead of
+            // piling them up in the same region.
+            double[] lanes = { 0.24, 0.76, 0.50, 0.23 };
+            double[] levels = { 0.31, 0.36, 0.23, 0.55 };
+            int slot = launches++;
+            double lane = lanes[slot % lanes.Length];
+            double level = levels[slot % levels.Length];
+            if (previewKind.HasValue)
+            {
+                lane = 0.5;
+                level = 0.34;
+            }
+
             audio.PlayLaunch();
             rockets.Add(new Rocket
             {
-                StartX = ActualWidth *
-                    (0.1 + random.NextDouble() * 0.8),
+                StartX = ActualWidth * Math.Max(0.08, Math.Min(0.92,
+                    lane + (random.NextDouble() - 0.5) * 0.22)),
 
                 StartY = ActualHeight + 15,
 
-                TargetX = ActualWidth *
-                    (0.15 + random.NextDouble() * 0.7),
+                TargetX = ActualWidth * (lane +
+                    (previewKind.HasValue ? 0 : (random.NextDouble() - 0.5) * 0.07)),
 
-                TargetY = ActualHeight *
-                    (0.12 + random.NextDouble() * 0.43),
+                TargetY = ActualHeight * (level +
+                    (previewKind.HasValue ? 0 : (random.NextDouble() - 0.5) * 0.08)),
 
                 Duration = 0.55 + random.NextDouble() * 0.35,
 
@@ -316,19 +345,19 @@ namespace NewYearFireworks
             audio.PlayExplosion();
 
             int count = random.Next(180, 280);
-            double power = (250 + random.NextDouble() * 250) * Scale;
+            double power = (330 + random.NextDouble() * 125) * Scale;
             double rotation = random.NextDouble() * Math.PI * 2;
-            double ringTilt = 0.48 + random.NextDouble() * 0.48;
-            double palmSpread = 0.95 + random.NextDouble() * 0.55;
-            int branches = random.Next(7, 11);
+            double ringTilt = 0.68 + random.NextDouble() * 0.30;
+            double palmSpread = 1.35 + random.NextDouble() * 0.15;
+            int branches = random.Next(5, 8);
 
             switch (kind)
             {
-                case BurstKind.Willow: count = 155; power *= 0.88; break;
-                case BurstKind.Palm: count = branches * 9; power *= 1.15; break;
-                case BurstKind.Ring: count = 145; power *= 1.08; break;
-                case BurstKind.Cascade: count = 135; power *= 0.82; break;
-                case BurstKind.Glitter: count = 210; break;
+                case BurstKind.Willow: count = 110; power *= 0.85; break;
+                case BurstKind.Palm: count = branches * 6; power *= 1.15; break;
+                case BurstKind.Ring: count = 96; power *= 1.15; break;
+                case BurstKind.Cascade: count = 36; power *= 1.0; break;
+                case BurstKind.Glitter: count = 230; power *= 0.8; break;
             }
 
             for (int i = 0; i < count && particles.Count < MaxParticles; i++)
@@ -338,7 +367,7 @@ namespace NewYearFireworks
                 double life = 1.0 + random.NextDouble() * 1.5;
                 double size = (1.2 + random.NextDouble() * 1.6) * Scale;
                 int c = random.NextDouble() < 0.85 ? colorIndex : random.Next(8);
-                double gravity = 110, drag = 0.9, trailLength = 1.0;
+                double gravity = 110, drag = 0.9, trailLength = 0.65;
                 double twinkle = 0, splitAt = -1;
                 double vx = Math.Cos(angle) * speed;
                 double vy = Math.Sin(angle) * speed;
@@ -347,32 +376,37 @@ namespace NewYearFireworks
                 {
                     case BurstKind.Willow:
                         c = random.NextDouble() < 0.7 ? 8 : 9;
-                        gravity = 155;
-                        drag = 1.15;
-                        life = 1.7 + random.NextDouble() * 1.1;
-                        trailLength = 1.65;
-                        size *= 0.83;
+                        // A broad umbrella opens upward and bends into a golden curtain.
+                        angle = -Math.PI + random.NextDouble() * Math.PI;
+                        speed = power * (0.62 + random.NextDouble() * 0.38);
+                        vx = Math.Cos(angle) * speed;
+                        vy = Math.Sin(angle) * speed * 0.64 - 50 * Scale;
+                        gravity = 285;
+                        drag = 0.95;
+                        life = 2.15 + random.NextDouble() * 0.65;
+                        trailLength = 1.7;
+                        size *= 0.68;
                         break;
 
                     case BurstKind.Palm:
                         int branch = i % branches;
                         angle = -Math.PI / 2 + palmSpread *
                             (2.0 * branch / (branches - 1) - 1.0);
-                        angle += (random.NextDouble() - 0.5) * 0.12;
-                        speed = power * (0.64 + random.NextDouble() * 0.36);
+                        angle += (random.NextDouble() - 0.5) * 0.045;
+                        speed = power * (0.89 + random.NextDouble() * 0.11);
                         vx = Math.Cos(angle) * speed;
                         vy = Math.Sin(angle) * speed;
                         c = random.NextDouble() < 0.68 ? 8 : colorIndex;
-                        gravity = 270;
-                        drag = 0.75;
-                        life = 1.4 + random.NextDouble() * 0.85;
+                        gravity = 390;
+                        drag = 0.65;
+                        life = 1.65 + random.NextDouble() * 0.65;
                         trailLength = 1.65;
-                        size *= 1.16;
+                        size *= 1.35;
                         break;
 
                     case BurstKind.Ring:
                         angle = Math.PI * 2 * i / count;
-                        speed = power * (0.94 + random.NextDouble() * 0.12);
+                        speed = power * (0.985 + random.NextDouble() * 0.03);
                         double rx = Math.Cos(angle) * speed;
                         double ry = Math.Sin(angle) * speed * ringTilt;
                         vx = rx * Math.Cos(rotation) - ry * Math.Sin(rotation);
@@ -382,24 +416,34 @@ namespace NewYearFireworks
                         life = 1.35 + random.NextDouble() * 0.45;
                         c = colorIndex;
                         size *= 0.88;
-                        trailLength = 0.85;
+                        trailLength = 0.20;
                         break;
 
                     case BurstKind.Cascade:
                         if (i < 7)
                         {
-                            splitAt = 0.38 + random.NextDouble() * 0.42;
-                            size *= 1.45;
-                            vx = Math.Cos(rotation + i * Math.PI * 2 / 7) * power * 0.9;
-                            vy = Math.Sin(rotation + i * Math.PI * 2 / 7) * power * 0.9;
+                            splitAt = 0.58 + random.NextDouble() * 0.22;
+                            size *= 1.55;
+                            vx = Math.Cos(rotation + i * Math.PI * 2 / 7) * power;
+                            vy = Math.Sin(rotation + i * Math.PI * 2 / 7) * power;
+                            life = 1.3;
+                        }
+                        else
+                        {
+                            // Keep the first burst sparse so its satellites stand out.
+                            vx *= 0.35;
+                            vy *= 0.35;
+                            life = 0.55 + random.NextDouble() * 0.25;
+                            size *= 0.70;
                         }
                         break;
 
                     case BurstKind.Glitter:
-                        twinkle = 2.0 + random.NextDouble() * 2.0;
-                        c = random.NextDouble() < 0.38 ? 9 : colorIndex;
-                        size *= 0.85;
-                        life = 1.3 + random.NextDouble() * 0.95;
+                        twinkle = 1.0 + random.NextDouble() * 1.6;
+                        c = random.NextDouble() < 0.55 ? 7 : colorIndex;
+                        size *= 0.65;
+                        trailLength = 0.20;
+                        life = 1.65 + random.NextDouble() * 0.75;
                         break;
                 }
 
@@ -430,17 +474,17 @@ namespace NewYearFireworks
 
         private void SpawnSecondary(Particle parent)
         {
-            int count = random.Next(16, 25);
+            int count = random.Next(32, 45);
             int colorIndex = random.NextDouble() < 0.65 ? 9 : parent.ColorIndex;
 
             // Small visual bursts; no extra audio, to preserve the tested volume.
             for (int i = 0; i < count; i++)
             {
                 double angle = random.NextDouble() * Math.PI * 2;
-                double speed = (70 + random.NextDouble() * 120) * Scale;
+                double speed = (90 + random.NextDouble() * 125) * Scale;
                 AddParticle(parent.X, parent.Y,
-                    parent.VX * 0.35 + Math.Cos(angle) * speed,
-                    parent.VY * 0.35 + Math.Sin(angle) * speed,
+                    parent.VX * 0.12 + Math.Cos(angle) * speed,
+                    parent.VY * 0.12 + Math.Sin(angle) * speed,
                     0.45 + random.NextDouble() * 0.65,
                     (0.9 + random.NextDouble() * 0.85) * Scale,
                     colorIndex, 100, 1.1, 0.8, 2.5, -1);
@@ -501,7 +545,7 @@ namespace NewYearFireworks
                 {
                     double phase = p.TwinklePhase +
                         (p.MaxLife - p.Life) * p.TwinkleRate * Math.PI * 2;
-                    alpha *= 0.74 + 0.26 * Math.Sin(phase);
+                    alpha *= 0.65 + 0.35 * Math.Sin(phase);
                 }
 
                 dc.PushOpacity(alpha);
