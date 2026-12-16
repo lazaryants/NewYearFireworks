@@ -31,7 +31,7 @@ namespace NewYearFireworks
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine("Firework audio: " + ex.Message);
+                ProgramLog.Write("Firework audio: " + ex);
             }
         }
 
@@ -57,7 +57,7 @@ namespace NewYearFireworks
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine("Firework audio: " + ex.Message);
+                ProgramLog.Write("Firework audio: " + ex);
             }
         }
 
@@ -95,7 +95,7 @@ namespace NewYearFireworks
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine("Audio cleanup: " + ex.Message);
+                ProgramLog.Write("Audio cleanup: " + ex);
             }
         }
 
@@ -124,7 +124,7 @@ namespace NewYearFireworks
                 player.MediaFailed += (s, e) =>
                 {
                     Failed = true;
-                    System.Diagnostics.Debug.WriteLine("Firework audio: " + e.ErrorException);
+                    ProgramLog.Write("Firework audio: " + e.ErrorException);
                 };
             }
 
@@ -134,7 +134,7 @@ namespace NewYearFireworks
                 catch (Exception ex)
                 {
                     Failed = true;
-                    System.Diagnostics.Debug.WriteLine(ex.Message);
+                    ProgramLog.Write(ex.ToString());
                 }
             }
 
@@ -158,7 +158,7 @@ namespace NewYearFireworks
                 catch (Exception ex)
                 {
                     Failed = true;
-                    System.Diagnostics.Debug.WriteLine(ex.Message);
+                    ProgramLog.Write(ex.ToString());
                 }
             }
 
@@ -166,7 +166,7 @@ namespace NewYearFireworks
             {
                 closed = true;
                 try { player.Close(); }
-                catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex.Message); }
+                catch (Exception ex) { ProgramLog.Write(ex.ToString()); }
             }
         }
     }
