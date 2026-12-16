@@ -1669,6 +1669,18 @@ namespace NewYearFireworks
         private readonly TextBox minBox, maxBox;
         private readonly Button previewButton, stopButton;
         private readonly TextBlock status;
+        private readonly TextBlock scheduleStatus;
+        private readonly Button scheduleButton, pauseButton;
+        private readonly DispatcherTimer scheduleTimer = new DispatcherTimer();
+        private readonly Random scheduleRandom = new Random();
+        private System.Windows.Forms.NotifyIcon tray;
+        private System.Windows.Forms.ContextMenuStrip trayMenu;
+        private System.Windows.Forms.ToolStripMenuItem trayPause, trayPreview;
+        private ProgramSettings activeSchedule;
+        private DateTimeOffset? nextRun;
+        private bool schedulerEnabled;
+        private bool scheduledPreview;
+        private bool closing;
         private Process preview;
         private System.Threading.EventWaitHandle stopSignal;
         private readonly DispatcherTimer previewPoll = new DispatcherTimer();
@@ -1710,7 +1722,7 @@ namespace NewYearFireworks
             });
             head.Children.Add(new TextBlock
             {
-                Text = "Праздничные эффекты Windows   ·   v0.7.1",
+                Text = "Праздничные эффекты Windows   ·   v0.8",
                 Foreground = MakeBrush("#C6DEE9"), Margin = new Thickness(0, 5, 0, 0)
             });
             header.Child = head;
@@ -1720,14 +1732,22 @@ namespace NewYearFireworks
             StackPanel footer = new StackPanel { Margin = new Thickness(14, 5, 14, 8) };
             status = new TextBlock
             {
-                Text = loadError ?? "Готово к предпросмотру. Автоматический режим пока не подключён.",
+                Text = loadError ?? "Готово к предпросмотру. Автоматический режим выключен.",
                 Foreground = Secondary, TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 0, 0, 7)
             };
             footer.Children.Add(status);
             Button save = NewButton("Сохранить настройки", true);
             save.Click += (sender, e) => SaveSettings();
-            footer.Children.Add(save);
+            WrapPanel footerButtons = new WrapPanel { Orientation = Orientation.Horizontal };
+            footerButtons.Children.Add(save);
+            Button hide = NewButton("Свернуть в трей", false);
+            hide.Click += (sender, e) => HideToTray();
+            footerButtons.Children.Add(hide);
+            Button exit = NewButton("Выход", false);
+            exit.Click += (sender, e) => Close();
+            footerButtons.Children.Add(exit);
+            footer.Children.Add(footerButtons);
             DockPanel.SetDock(footer, Dock.Bottom);
             root.Children.Add(footer);
 
@@ -1782,7 +1802,7 @@ namespace NewYearFireworks
             RefreshSound();
 
             StackPanel schedule = Section(rightColumn, "03  Период работы",
-                "Подготовка к автоматическому режиму: эти параметры пока только сохраняются.");
+                "Автоматические эффекты запускаются в выбранные даты с новым случайным интервалом.");
             startPicker = new DatePicker { SelectedDate = settings.StartDate };
             endPicker = new DatePicker { SelectedDate = settings.EndDate };
             AddField(schedule, "Дата начала", startPicker);
@@ -1791,7 +1811,26 @@ namespace NewYearFireworks
             maxBox = new TextBox { Text = settings.MaxInterval.ToString(), MaxLength = 4 };
             AddField(schedule, "Минимальный интервал, минут", minBox);
             AddField(schedule, "Максимальный интервал, минут", maxBox);
-            schedule.Children.Add(Description("Допустимый диапазон: 1–1440 минут. Автозапуска в этой версии нет."));
+            schedule.Children.Add(Description("Интервал: 1–1440 минут. Даты включительно. Автоматический режим использует сохранённый при включении профиль и эффект."));
+            StackPanel automatic = Section(rightColumn, "04  Автоматический режим",
+                "Включите режим вручную. После закрытия программы он прекращается.");
+            scheduleStatus = new TextBlock
+            {
+                Text = "Автоматический режим выключен.",
+                FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 3, 0, 8)
+            };
+            automatic.Children.Add(scheduleStatus);
+            WrapPanel scheduleButtons = new WrapPanel();
+            scheduleButton = NewButton("Включить", true);
+            pauseButton = NewButton("Пауза", false);
+            pauseButton.IsEnabled = false;
+            scheduleButton.Click += (sender, e) => EnableSchedule();
+            pauseButton.Click += (sender, e) => PauseSchedule();
+            scheduleButtons.Children.Add(scheduleButton);
+            scheduleButtons.Children.Add(pauseButton);
+            automatic.Children.Add(scheduleButtons);
+            automatic.Children.Add(Description("При сворачивании в трей программа продолжает работать. Закрытие окна или «Выход» завершает её."));
 
             ScrollViewer scroll = new ScrollViewer
             {
@@ -1802,9 +1841,18 @@ namespace NewYearFireworks
             Content = root;
             previewPoll.Interval = TimeSpan.FromMilliseconds(200);
             previewPoll.Tick += PollPreview;
+            scheduleTimer.Interval = TimeSpan.FromSeconds(1);
+            scheduleTimer.Tick += (sender, e) => ScheduleTick();
+            CreateTray();
+            scheduleTimer.Start();
             Closing += (sender, e) =>
             {
+                closing = true;
+                schedulerEnabled = false;
+                scheduleTimer.Stop();
                 previewPoll.Stop();
+                if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; }
+                if (trayMenu != null) { trayMenu.Dispose(); trayMenu = null; }
                 if (preview != null)
                 {
                     try
@@ -1953,30 +2001,42 @@ namespace NewYearFireworks
             };
         }
 
-        private void SaveSettings()
+        private ProgramSettings ReadFullSettings()
         {
             int min, max;
             if (!startPicker.SelectedDate.HasValue || !endPicker.SelectedDate.HasValue ||
                 endPicker.SelectedDate.Value.Date < startPicker.SelectedDate.Value.Date)
             {
                 status.Text = "Проверьте даты: окончание не может быть раньше начала.";
-                return;
+                return null;
             }
             if (!int.TryParse(minBox.Text, out min) || !int.TryParse(maxBox.Text, out max) ||
                 min < 1 || max > 1440 || max < min)
             {
                 status.Text = "Проверьте интервалы: от 1 до 1440 минут, максимум не меньше минимума.";
-                return;
+                return null;
             }
             ProgramSettings candidate = ReadPreview();
             candidate.StartDate = startPicker.SelectedDate.Value.Date;
             candidate.EndDate = endPicker.SelectedDate.Value.Date;
             candidate.MinInterval = min;
             candidate.MaxInterval = max;
+            return candidate;
+        }
+
+        private void SaveSettings()
+        {
+            ProgramSettings candidate = ReadFullSettings();
+            if (candidate == null) return;
             try
             {
                 candidate.Save();
                 settings = candidate;
+                if (schedulerEnabled)
+                {
+                    activeSchedule = candidate;
+                    PlanNext();
+                }
                 status.Text = "Настройки сохранены: " + ProgramSettings.SettingsPath;
             }
             catch (Exception ex)
@@ -1987,10 +2047,15 @@ namespace NewYearFireworks
 
         private void StartPreview()
         {
-            if (preview != null) return;
+            StartEffect(ReadPreview(), false);
+        }
+
+        private void StartEffect(ProgramSettings selected, bool automatic)
+        {
+            if (preview != null || closing) return;
+            scheduledPreview = automatic;
             try
             {
-                ProgramSettings selected = ReadPreview();
                 string id = Guid.NewGuid().ToString("N");
                 stopSignal = new System.Threading.EventWaitHandle(false,
                     System.Threading.EventResetMode.ManualReset, MainWindow.PreviewEventName(id));
@@ -2011,7 +2076,9 @@ namespace NewYearFireworks
                 stopRequested = false;
                 previewButton.IsEnabled = false;
                 stopButton.IsEnabled = true;
-                status.Text = "Предпросмотр: " + ((ComboBoxItem)effectBox.SelectedItem).Content;
+                status.Text = automatic ? "Автоматический эффект: " + selected.Effect :
+                    "Предпросмотр: " + ((ComboBoxItem)effectBox.SelectedItem).Content;
+                if (trayPreview != null) trayPreview.Enabled = false;
                 previewPoll.Start();
             }
             catch (Exception ex)
@@ -2068,6 +2135,182 @@ namespace NewYearFireworks
             previewButton.IsEnabled = true;
             stopButton.IsEnabled = false;
             status.Text = message;
+            if (trayPreview != null) trayPreview.Enabled = true;
+            if (scheduledPreview && schedulerEnabled)
+                PlanNext();
+            scheduledPreview = false;
+        }
+
+        private void EnableSchedule()
+        {
+            if (schedulerEnabled) return;
+            ProgramSettings candidate = ReadFullSettings();
+            if (candidate == null)
+            {
+                if (!IsVisible) RestoreFromTray();
+                return;
+            }
+            try
+            {
+                candidate.Save();
+                settings = candidate;
+            }
+            catch (Exception ex)
+            {
+                status.Text = "Не удалось сохранить настройки: " + ex.Message;
+                if (!IsVisible) RestoreFromTray();
+                return;
+            }
+            activeSchedule = candidate;
+            schedulerEnabled = true;
+            scheduleButton.IsEnabled = false;
+            pauseButton.IsEnabled = true;
+            if (trayPause != null) trayPause.Text = "Пауза автоматического режима";
+            ProgramLog.Write("Automatic mode enabled");
+            PlanNext();
+            ScheduleTick();
+        }
+
+        private void PauseSchedule()
+        {
+            schedulerEnabled = false;
+            nextRun = null;
+            scheduleButton.IsEnabled = true;
+            pauseButton.IsEnabled = false;
+            if (trayPause != null) trayPause.Text = "Включить автоматический режим";
+            if (scheduledPreview) StopPreview();
+            scheduleStatus.Text = "Автоматический режим на паузе.";
+            UpdateTrayText("NewYearFireworks — пауза");
+            ProgramLog.Write("Automatic mode paused");
+        }
+
+        private void PlanNext()
+        {
+            nextRun = null;
+            if (!schedulerEnabled || activeSchedule == null) return;
+            DateTime today = DateTime.Today;
+            if (today < activeSchedule.StartDate || today > activeSchedule.EndDate) return;
+            int minutes = scheduleRandom.Next(activeSchedule.MinInterval,
+                activeSchedule.MaxInterval + 1);
+            nextRun = DateTimeOffset.Now.AddMinutes(minutes);
+            ProgramLog.Write("Next automatic effect: " + nextRun.Value.ToString("o"));
+        }
+
+        private void ScheduleTick()
+        {
+            if (!schedulerEnabled || activeSchedule == null || closing) return;
+            DateTime today = DateTime.Today;
+            if (today < activeSchedule.StartDate)
+            {
+                nextRun = null;
+                scheduleStatus.Text = "Ожидание даты начала: " + activeSchedule.StartDate.ToString("dd.MM.yyyy");
+                UpdateTrayText("NewYearFireworks — ожидание даты начала");
+                return;
+            }
+            if (today > activeSchedule.EndDate)
+            {
+                schedulerEnabled = false;
+                nextRun = null;
+                scheduleButton.IsEnabled = true;
+                pauseButton.IsEnabled = false;
+                if (trayPause != null) trayPause.Text = "Включить автоматический режим";
+                scheduleStatus.Text = "Праздничный период завершён.";
+                UpdateTrayText("NewYearFireworks — период завершён");
+                return;
+            }
+            if (scheduledPreview && preview != null)
+            {
+                scheduleStatus.Text = "Сейчас показывается автоматический эффект.";
+                return;
+            }
+            if (!nextRun.HasValue) PlanNext();
+            if (!nextRun.HasValue) return;
+            DateTimeOffset now = DateTimeOffset.Now;
+            if (now >= nextRun.Value && preview == null)
+            {
+                // A missed interval after sleep/hibernation is not replayed.
+                if (now - nextRun.Value > TimeSpan.FromMinutes(2))
+                {
+                    PlanNext();
+                }
+                else
+                {
+                    nextRun = null;
+                    StartEffect(activeSchedule, true);
+                    return;
+                }
+            }
+            if (!nextRun.HasValue) return;
+            TimeSpan remaining = nextRun.Value - now;
+            if (remaining < TimeSpan.Zero) remaining = TimeSpan.Zero;
+            string countdown = string.Format("{0:00}:{1:00}:{2:00}",
+                (int)remaining.TotalHours, remaining.Minutes, remaining.Seconds);
+            scheduleStatus.Text = nextRun.Value.LocalDateTime.Date > activeSchedule.EndDate
+                ? "Следующий интервал выходит за пределы праздничного периода."
+                : "Следующий эффект: " + nextRun.Value.LocalDateTime.ToString("dd.MM HH:mm:ss") +
+                    "\nДо запуска: " + countdown;
+            UpdateTrayText("NewYearFireworks — до запуска " + countdown);
+        }
+
+        private void UpdateTrayText(string value)
+        {
+            if (tray != null && tray.Text != value)
+                tray.Text = value.Length > 63 ? value.Substring(0, 63) : value;
+        }
+
+        private void CreateTray()
+        {
+            try
+            {
+                trayMenu = new System.Windows.Forms.ContextMenuStrip();
+                trayMenu.Items.Add("Открыть настройки", null, (s, e) =>
+                    Dispatcher.BeginInvoke(new Action(RestoreFromTray)));
+                trayPreview = new System.Windows.Forms.ToolStripMenuItem("Показать эффект сейчас");
+                trayPreview.Click += (s, e) => Dispatcher.BeginInvoke(new Action(() =>
+                    StartEffect(schedulerEnabled && activeSchedule != null ? activeSchedule : ReadPreview(), false)));
+                trayMenu.Items.Add(trayPreview);
+                trayPause = new System.Windows.Forms.ToolStripMenuItem("Включить автоматический режим");
+                trayPause.Click += (s, e) => Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (schedulerEnabled) PauseSchedule(); else EnableSchedule();
+                }));
+                trayMenu.Items.Add(trayPause);
+                trayMenu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
+                trayMenu.Items.Add("Выход", null, (s, e) => Dispatcher.BeginInvoke(new Action(Close)));
+                tray = new System.Windows.Forms.NotifyIcon
+                {
+                    Icon = System.Drawing.SystemIcons.Application,
+                    Text = "NewYearFireworks — настройки",
+                    ContextMenuStrip = trayMenu,
+                    Visible = true
+                };
+                tray.DoubleClick += (s, e) => Dispatcher.BeginInvoke(new Action(RestoreFromTray));
+            }
+            catch (Exception ex)
+            {
+                ProgramLog.Write("Tray initialization: " + ex);
+                if (tray != null) { tray.Dispose(); tray = null; }
+                if (trayMenu != null) { trayMenu.Dispose(); trayMenu = null; }
+                trayPause = trayPreview = null;
+            }
+        }
+
+        private void HideToTray()
+        {
+            if (tray == null)
+            {
+                status.Text = "Системный трей недоступен. Можно свернуть окно обычным способом.";
+                return;
+            }
+            Hide();
+        }
+
+        private void RestoreFromTray()
+        {
+            if (closing) return;
+            if (!IsVisible) Show();
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            Activate();
         }
     }
 
