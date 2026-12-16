@@ -117,7 +117,7 @@ namespace NewYearFireworks
                 layers.Children.Add(brandSurface);
             }
             Content = layers;
-            Debug.WriteLine("NewYearFireworks: effect=" +
+            ProgramLog.Write("NewYearFireworks: effect=" +
                 (isHoliday ? holiday.ToString() : (requested ?? "Fireworks")) +
                 "; brand=" + (brandSurface == null ? "None" : brand.ToString()));
 
@@ -170,7 +170,7 @@ namespace NewYearFireworks
             if ((clock.IsRunning && clock.Elapsed.TotalSeconds >= 5.0) ||
                 (!clock.IsRunning && startupClock.Elapsed.TotalSeconds >= 10.0))
             {
-                Debug.WriteLine("NewYearFireworks: preview watchdog closing overlay");
+                ProgramLog.Write("NewYearFireworks: preview watchdog closing overlay");
                 Close();
             }
         }
