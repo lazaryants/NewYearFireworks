@@ -79,8 +79,8 @@ namespace NewYearFireworks
             ShutdownMode = System.Windows.ShutdownMode.OnMainWindowClose;
             var window = new SettingsWindow();
             MainWindow = window;
-            window.Show();
             if (atLogon) window.StartAtLogon();
+            else window.Show();
         }
 
         protected override void OnExit(ExitEventArgs e)

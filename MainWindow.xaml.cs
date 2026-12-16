@@ -2253,9 +2253,21 @@ namespace NewYearFireworks
 
         internal void StartAtLogon()
         {
-            if (DateTime.Today > settings.EndDate) { Close(); return; }
+            string error;
+            ProgramSettings saved = ProgramSettings.Load(out error);
+            // Never arm the automatic mode from missing or unreadable settings.
+            if (error != null || !File.Exists(ProgramSettings.SettingsPath))
+            {
+                Show();
+                status.Text = error ?? "Настройки отсутствуют. Автоматический режим не включён.";
+                return;
+            }
+            if (DateTime.Today > saved.EndDate) { Close(); return; }
             EnableSchedule();
-            if (schedulerEnabled && tray != null) HideToTray();
+            if (!schedulerEnabled || tray == null)
+            {
+                if (!IsVisible) Show();
+            }
         }
 
         private void EnableSchedule()
