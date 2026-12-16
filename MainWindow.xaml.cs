@@ -26,6 +26,8 @@ namespace NewYearFireworks
         private readonly Stopwatch clock = new Stopwatch();
         private readonly Action<double, double> updateEffect;
         private readonly FireworkAudio audio;
+        private readonly BrandSurface brandSurface;
+        private FrameworkElement effectSurface;
 
         private double previousTime;
 
@@ -36,13 +38,14 @@ namespace NewYearFireworks
             Width = SystemParameters.PrimaryScreenWidth;
             Height = SystemParameters.PrimaryScreenHeight;
 
-            audio = new FireworkAudio();
-
             string requested = null;
+            string requestedBrand = null;
             foreach (string arg in Environment.GetCommandLineArgs())
             {
                 if (arg.StartsWith("--effect=", StringComparison.OrdinalIgnoreCase))
                     requested = arg.Substring(9);
+                else if (arg.StartsWith("--brand=", StringComparison.OrdinalIgnoreCase))
+                    requestedBrand = arg.Substring(8);
             }
 
             // Keep the original single-firework previews and add standalone
@@ -62,18 +65,38 @@ namespace NewYearFireworks
 
             if (isHoliday)
             {
+                // Silent effects do not need to initialize the six media players.
                 HolidaySurface surface = new HolidaySurface(holiday);
-                surface.IsHitTestVisible = false;
-                Content = surface;
+                effectSurface = surface;
                 updateEffect = surface.Update;
             }
             else
             {
+                audio = new FireworkAudio();
                 FireworkSurface surface = new FireworkSurface(audio);
-                surface.IsHitTestVisible = false;
-                Content = surface;
+                effectSurface = surface;
                 updateEffect = surface.Update;
             }
+
+            effectSurface.IsHitTestVisible = false;
+            System.Windows.Controls.Grid layers = new System.Windows.Controls.Grid
+            {
+                IsHitTestVisible = false
+            };
+            layers.Children.Add(effectSurface);
+
+            BrandKind brand;
+            if (Enum.TryParse(requestedBrand, true, out brand) &&
+                Enum.IsDefined(typeof(BrandKind), brand) && brand != BrandKind.None)
+            {
+                brandSurface = new BrandSurface(brand, isHoliday && holiday == HolidayKind.Greeting);
+                brandSurface.IsHitTestVisible = false;
+                layers.Children.Add(brandSurface);
+            }
+            Content = layers;
+            Debug.WriteLine("NewYearFireworks: effect=" +
+                (isHoliday ? holiday.ToString() : (requested ?? "Fireworks")) +
+                "; brand=" + (brandSurface == null ? "None" : brand.ToString()));
 
             SourceInitialized += (s, e) =>
             {
@@ -87,7 +110,8 @@ namespace NewYearFireworks
 
             Loaded += (s, e) =>
             {
-                clock.Start();
+                // Start the five-second clock only after the overlay has
+                // a renderable viewport, not while WPF is still laying it out.
                 CompositionTarget.Rendering += RenderFrame;
             };
 
@@ -95,12 +119,19 @@ namespace NewYearFireworks
             {
                 CompositionTarget.Rendering -= RenderFrame;
                 clock.Stop();
-                audio.Dispose();
+                if (audio != null) audio.Dispose();
             };
         }
 
         private void RenderFrame(object sender, EventArgs e)
         {
+            if (!IsVisible || effectSurface.ActualWidth <= 0 ||
+                effectSurface.ActualHeight <= 0)
+                return;
+
+            if (!clock.IsRunning)
+                clock.Start();
+
             double time = clock.Elapsed.TotalSeconds;
 
             if (time >= 5.0)
@@ -113,6 +144,7 @@ namespace NewYearFireworks
             previousTime = time;
 
             updateEffect(time, dt);
+            if (brandSurface != null) brandSurface.Update(time);
         }
     }
 
@@ -681,7 +713,7 @@ namespace NewYearFireworks
                 particles.Add(new FestiveParticle
                 {
                     X = random.NextDouble(),
-                    Y = -0.9 + random.NextDouble() * 1.65,
+                    Y = -0.25 + random.NextDouble() * 1.25,
                     VX = -0.035 + random.NextDouble() * 0.07,
                     VY = 0.10 + random.NextDouble() * 0.24,
                     Size = 3 + random.NextDouble() * 9,
@@ -1000,6 +1032,113 @@ namespace NewYearFireworks
             }
             Line(dc, GoldPen, 41, 10, 43, 24);
             Oval(dc, Gold, Outline, 43, 25, 3, 3);
+            dc.Pop();
+        }
+    }
+
+
+    internal enum BrandKind
+    {
+        None, Arena76, Padel, Volleyball, Beach, Curling
+    }
+
+    // Text-based branding, independent of the chosen animation. These are
+    // provisional colors and labels, not official logo artwork.
+    internal sealed class BrandSurface : FrameworkElement
+    {
+        private readonly string brandName;
+        private readonly SolidColorBrush accent;
+        private readonly bool greeting;
+        private Geometry nameGeometry, wishGeometry;
+        private double lastWidth, lastHeight, lastDpi;
+        private double elapsed;
+        private Rect accentRect;
+        private static readonly Pen OuterStroke = FrozenPen(Color.FromArgb(225, 24, 31, 44), 3.4);
+        private static readonly Pen InnerStroke = FrozenPen(Color.FromArgb(215, 24, 31, 44), 2.1);
+
+        public BrandSurface(BrandKind kind, bool greeting)
+        {
+            this.greeting = greeting;
+            Color color;
+            switch (kind)
+            {
+                case BrandKind.Padel:
+                    brandName = "Арена-Падел"; color = Color.FromRgb(89, 221, 135); break;
+                case BrandKind.Volleyball:
+                    brandName = "Арена-Волейбол"; color = Color.FromRgb(255, 189, 71); break;
+                case BrandKind.Beach:
+                    brandName = "Арена-Пляж"; color = Color.FromRgb(255, 151, 82); break;
+                case BrandKind.Curling:
+                    brandName = "Арена-Керлинг"; color = Color.FromRgb(131, 211, 255); break;
+                default:
+                    brandName = "Арена76"; color = Color.FromRgb(248, 205, 102); break;
+            }
+            accent = new SolidColorBrush(color);
+            accent.Freeze();
+        }
+
+        private static Pen FrozenPen(Color color, double width)
+        {
+            SolidColorBrush brush = new SolidColorBrush(color);
+            brush.Freeze();
+            Pen pen = new Pen(brush, width);
+            pen.LineJoin = PenLineJoin.Round;
+            pen.Freeze();
+            return pen;
+        }
+
+        public void Update(double time)
+        {
+            elapsed = time;
+            InvalidateVisual();
+        }
+
+        private void EnsureGeometry(double w, double h)
+        {
+            double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+            if (nameGeometry != null && lastWidth == w &&
+                lastHeight == h && lastDpi == dpi)
+                return;
+
+            lastWidth = w; lastHeight = h; lastDpi = dpi;
+            double scale = Math.Min(w / 1400.0, h / 850.0);
+            double size = Math.Max(12, Math.Min(44 * scale, w / 21));
+            var culture = System.Globalization.CultureInfo.GetCultureInfo("ru-RU");
+            Typeface face = new Typeface(new FontFamily("Segoe UI"),
+                FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
+            FormattedText name = new FormattedText(brandName, culture,
+                FlowDirection.LeftToRight, face, size, accent, dpi);
+
+            // For the dedicated greeting the main congratulation is already
+            // centered; the branding stays beneath it, as with other effects.
+            double y = h * 0.79;
+            double nameX = (w - name.Width) / 2;
+            nameGeometry = name.BuildGeometry(new Point(nameX, y));
+            nameGeometry.Freeze();
+            accentRect = new Rect(w * 0.5 - size * 0.55, y - size * 0.17,
+                size * 1.1, Math.Max(1.5, size * 0.065));
+
+            string message = greeting ? "Поздравляем!" : "С Новым 2027 годом!";
+            FormattedText wish = new FormattedText(message, culture,
+                FlowDirection.LeftToRight, face, size * 0.52, Brushes.White, dpi);
+            wishGeometry = wish.BuildGeometry(new Point((w - wish.Width) / 2,
+                y + name.Height + size * 0.1));
+            wishGeometry.Freeze();
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            base.OnRender(dc);
+            double w = ActualWidth, h = ActualHeight;
+            if (w <= 0 || h <= 0) return;
+
+            EnsureGeometry(w, h);
+            double fade = Math.Max(0, Math.Min(1,
+                Math.Min(elapsed / 0.55, (5.0 - elapsed) / 0.65)));
+            dc.PushOpacity(fade);
+            dc.DrawRoundedRectangle(accent, InnerStroke, accentRect, 2, 2);
+            dc.DrawGeometry(accent, OuterStroke, nameGeometry);
+            dc.DrawGeometry(Brushes.White, InnerStroke, wishGeometry);
             dc.Pop();
         }
     }
