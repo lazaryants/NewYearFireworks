@@ -38,14 +38,36 @@ namespace NewYearFireworks
         private System.Threading.EventWaitHandle previewStop;
 
         private double previousTime;
+        private readonly double duration;
+        private readonly System.Windows.Forms.Screen screen;
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter,
+            int x, int y, int cx, int cy, uint flags);
+
+        private void PlaceOnScreen()
+        {
+            var bounds = screen.Bounds;
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+                SetWindowPos(hwnd, new IntPtr(-1), bounds.X, bounds.Y,
+                    bounds.Width, bounds.Height, 0x0010 | 0x0200);
+        }
 
         public MainWindow() : this(ProgramSettings.FromArguments(Environment.GetCommandLineArgs()))
         {
         }
 
         internal MainWindow(ProgramSettings settings)
+            : this(settings, System.Windows.Forms.Screen.PrimaryScreen, true)
+        {
+        }
+
+        internal MainWindow(ProgramSettings settings, System.Windows.Forms.Screen target, bool playAudio)
         {
             InitializeComponent();
+            screen = target;
+            duration = settings.DurationSeconds;
 
             Width = SystemParameters.PrimaryScreenWidth;
             Height = SystemParameters.PrimaryScreenHeight;
@@ -90,14 +112,14 @@ namespace NewYearFireworks
                     effectSurface = surface;
                     updateEffect = surface.Update;
                 }
-                if (settings.SoundEnabled && settings.MusicVolume > 0)
+                if (playAudio && settings.SoundEnabled && settings.MusicVolume > 0)
                     chime = new HolidayChime(holiday, settings.MusicVolume);
             }
             else
             {
                 audio = new FireworkAudio(
-                    settings.SoundEnabled ? settings.LaunchVolume / 100.0 : 0,
-                    settings.SoundEnabled ? settings.BurstVolume / 100.0 : 0);
+                    playAudio && settings.SoundEnabled ? settings.LaunchVolume / 100.0 : 0,
+                    playAudio && settings.SoundEnabled ? settings.BurstVolume / 100.0 : 0);
                 FireworkSurface surface = new FireworkSurface(audio, requested);
                 effectSurface = surface;
                 updateEffect = surface.Update;
@@ -129,11 +151,13 @@ namespace NewYearFireworks
 
                 SetWindowLong(hwnd, GWL_EXSTYLE,
                     style | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
+                PlaceOnScreen();
             };
 
             Loaded += (s, e) =>
             {
-                // Start the five-second clock only after the overlay has
+                PlaceOnScreen();
+                // Start the animation clock only after the overlay has
                 // a renderable viewport, not while WPF is still laying it out.
                 CompositionTarget.Rendering += RenderFrame;
                 startupClock.Start();
@@ -167,7 +191,7 @@ namespace NewYearFireworks
                 Close();
                 return;
             }
-            if ((clock.IsRunning && clock.Elapsed.TotalSeconds >= 5.0) ||
+            if ((clock.IsRunning && clock.Elapsed.TotalSeconds >= duration) ||
                 (!clock.IsRunning && startupClock.Elapsed.TotalSeconds >= 10.0))
             {
                 ProgramLog.Write("NewYearFireworks: preview watchdog closing overlay");
@@ -187,14 +211,16 @@ namespace NewYearFireworks
                 if (chime != null) chime.Play();
             }
 
-            double time = clock.Elapsed.TotalSeconds;
+            double actualTime = clock.Elapsed.TotalSeconds;
 
-            if (time >= 5.0)
+            if (actualTime >= duration)
             {
                 Close();
                 return;
             }
 
+            // Effects share their original five-second timeline, stretched to the chosen duration.
+            double time = actualTime * 5.0 / duration;
             double dt = Math.Min(time - previousTime, 0.05);
             previousTime = time;
 
@@ -1524,6 +1550,8 @@ namespace NewYearFireworks
         public int LaunchVolume { get; set; } = 35;
         public int BurstVolume { get; set; } = 75;
         public int MusicVolume { get; set; } = 35;
+        public int DurationSeconds { get; set; } = 5;
+        public string Monitor { get; set; } = "Primary";
         [XmlIgnore]
         public string PreviewId { get; set; }
         public DateTime StartDate { get; set; } = new DateTime(2026, 12, 25);
@@ -1563,6 +1591,10 @@ namespace NewYearFireworks
             LaunchVolume = Math.Max(0, Math.Min(100, LaunchVolume));
             BurstVolume = Math.Max(0, Math.Min(100, BurstVolume));
             MusicVolume = Math.Max(0, Math.Min(100, MusicVolume));
+            DurationSeconds = Math.Max(3, Math.Min(20, DurationSeconds));
+            if (Monitor != "Primary" && Monitor != "All" &&
+                !Array.Exists(System.Windows.Forms.Screen.AllScreens, x => x.DeviceName == Monitor))
+                Monitor = "Primary";
             MinInterval = Math.Max(1, Math.Min(1440, MinInterval));
             MaxInterval = Math.Max(MinInterval, Math.Min(1440, MaxInterval));
             StartDate = StartDate.Date;
@@ -1597,6 +1629,13 @@ namespace NewYearFireworks
                     int value;
                     if (int.TryParse(arg.Substring(15), out value)) result.MusicVolume = value;
                 }
+                else if (arg.StartsWith("--duration=", StringComparison.OrdinalIgnoreCase))
+                {
+                    int value;
+                    if (int.TryParse(arg.Substring(11), out value)) result.DurationSeconds = value;
+                }
+                else if (arg.StartsWith("--monitor=", StringComparison.OrdinalIgnoreCase))
+                    result.Monitor = arg.Substring(10);
                 else if (arg.StartsWith("--preview-id=", StringComparison.OrdinalIgnoreCase))
                 {
                     Guid id;
@@ -1662,7 +1701,11 @@ namespace NewYearFireworks
         private static readonly Brush Surface = MakeBrush("#F0F5F8");
         private static readonly Brush BorderBrushColor = MakeBrush("#D9E3EA");
         private readonly ComboBox brandBox;
-        private readonly ComboBox effectBox;
+        private readonly ComboBox effectBox, monitorBox;
+        private readonly Slider durationSlider;
+        private readonly TextBlock autostartStatus;
+        private readonly Button installAutostart, removeAutostart;
+        private System.Drawing.Icon largeWindowIcon;
         private readonly CheckBox soundBox;
         private readonly Slider launchSlider, burstSlider, musicSlider;
         private readonly DatePicker startPicker, endPicker;
@@ -1688,6 +1731,7 @@ namespace NewYearFireworks
         private System.Threading.EventWaitHandle stopSignal;
         private readonly DispatcherTimer previewPoll = new DispatcherTimer();
         private DateTime previewStarted;
+        private int previewDuration;
         private bool stopRequested;
         private DateTime stopDeadline;
         private ProgramSettings settings;
@@ -1697,7 +1741,17 @@ namespace NewYearFireworks
             string loadError;
             settings = ProgramSettings.Load(out loadError);
             Title = "NewYearFireworks — настройки";
-            Icon = System.Windows.Media.Imaging.BitmapFrame.Create(IconUri);
+            using (Stream stream = Application.GetResourceStream(IconUri).Stream)
+            {
+                var decoder = new System.Windows.Media.Imaging.IconBitmapDecoder(stream,
+                    System.Windows.Media.Imaging.BitmapCreateOptions.PreservePixelFormat,
+                    System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+                Icon = decoder.Frames[decoder.Frames.Count - 1];
+                foreach (var frame in decoder.Frames)
+                    if (frame.PixelWidth > ((System.Windows.Media.Imaging.BitmapSource)Icon).PixelWidth)
+                        Icon = frame;
+            }
+            SourceInitialized += (sender, e) => ApplyNativeWindowIcon();
             Rect work = SystemParameters.WorkArea;
             bool wide = work.Width >= 1000;
             Width = Math.Min(wide ? 1050 : 720, work.Width * 0.94);
@@ -1726,7 +1780,7 @@ namespace NewYearFireworks
             });
             head.Children.Add(new TextBlock
             {
-                Text = "Праздничные эффекты Windows   ·   v0.8.1",
+                Text = "Праздничные эффекты Windows   ·   v0.9",
                 Foreground = MakeBrush("#C6DEE9"), Margin = new Thickness(0, 5, 0, 0)
             });
             header.Child = head;
@@ -1779,8 +1833,34 @@ namespace NewYearFireworks
                     "Новогоднее поздравление", "Спортивный эффект" }, settings.Effect);
             AddField(visual, "Фирменный профиль", brandBox);
             AddField(visual, "Эффект предпросмотра", effectBox);
+            var monitorValues = new List<string> { "Primary", "All" };
+            var monitorLabels = new List<string> { "Основной монитор", "Все мониторы" };
+            foreach (var display in System.Windows.Forms.Screen.AllScreens)
+            {
+                monitorValues.Add(display.DeviceName);
+                monitorLabels.Add(display.DeviceName.Replace(@"\\.\", "") + " — " +
+                    display.Bounds.Width + " × " + display.Bounds.Height +
+                    (display.Primary ? " (основной)" : ""));
+            }
+            monitorBox = Combo(monitorValues.ToArray(), monitorLabels.ToArray(), settings.Monitor);
+            AddField(visual, "Монитор", monitorBox);
+            StackPanel durationPanel = new StackPanel();
+            TextBlock durationValue = new TextBlock { Text = settings.DurationSeconds + " сек." };
+            durationSlider = new Slider { Minimum = 3, Maximum = 20,
+                Value = settings.DurationSeconds, TickFrequency = 1, IsSnapToTickEnabled = true };
+            durationPanel.Children.Add(durationValue);
+            durationPanel.Children.Add(durationSlider);
+            visual.Children.Add(new TextBlock { Text = "Продолжительность эффекта",
+                Margin = new Thickness(0, 4, 0, 0) });
+            visual.Children.Add(durationPanel);
             WrapPanel buttons = new WrapPanel { Orientation = Orientation.Horizontal };
-            previewButton = NewButton("Запустить на 5 секунд", true);
+            previewButton = NewButton("Запустить на " + settings.DurationSeconds + " сек.", true);
+            durationSlider.ValueChanged += (sender, e) =>
+            {
+                int seconds = (int)e.NewValue;
+                durationValue.Text = seconds + " сек.";
+                previewButton.Content = "Запустить на " + seconds + " сек.";
+            };
             stopButton = NewButton("Остановить", false);
             stopButton.IsEnabled = false;
             previewButton.Click += (sender, e) => StartPreview();
@@ -1836,6 +1916,22 @@ namespace NewYearFireworks
             automatic.Children.Add(scheduleButtons);
             automatic.Children.Add(Description("При сворачивании в трей программа продолжает работать. Закрытие окна или «Выход» завершает её."));
 
+            StackPanel startup = Section(rightColumn, "05  Автозагрузка Windows",
+                "По желанию: запуск при входе текущего пользователя, со значком в трее. Без прав администратора, если политика Windows разрешает.");
+            autostartStatus = new TextBlock { Text = "Проверка регистрации задачи…",
+                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 3) };
+            startup.Children.Add(autostartStatus);
+            WrapPanel startupButtons = new WrapPanel();
+            installAutostart = NewButton("Включить автозагрузку", true);
+            removeAutostart = NewButton("Удалить автозагрузку", false);
+            installAutostart.Click += async (sender, e) => await ChangeAutostart(true);
+            removeAutostart.Click += async (sender, e) => await ChangeAutostart(false);
+            startupButtons.Children.Add(installAutostart);
+            startupButtons.Children.Add(removeAutostart);
+            startup.Children.Add(startupButtons);
+            startup.Children.Add(Description("Используется текущий путь EXE. Перед включением поместите Release-версию в постоянный каталог."));
+            Loaded += async (sender, e) => await RefreshAutostart();
+
             ScrollViewer scroll = new ScrollViewer
             {
                 Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -1872,6 +1968,7 @@ namespace NewYearFireworks
                 }
                 if (stopSignal != null) { stopSignal.Dispose(); stopSignal = null; }
             };
+            Closed += (sender, e) => { if (largeWindowIcon != null) largeWindowIcon.Dispose(); };
             PreviewKeyDown += (sender, e) =>
             {
                 if (e.Key == System.Windows.Input.Key.Escape && preview != null)
@@ -2002,7 +2099,9 @@ namespace NewYearFireworks
                 SoundEnabled = soundBox.IsChecked == true,
                 LaunchVolume = (int)launchSlider.Value,
                 BurstVolume = (int)burstSlider.Value,
-                MusicVolume = (int)musicSlider.Value
+                MusicVolume = (int)musicSlider.Value,
+                DurationSeconds = (int)durationSlider.Value,
+                Monitor = Value(monitorBox)
             };
         }
 
@@ -2071,6 +2170,8 @@ namespace NewYearFireworks
                     " --launch-volume=" + selected.LaunchVolume +
                     " --burst-volume=" + selected.BurstVolume +
                     " --music-volume=" + selected.MusicVolume +
+                    " --duration=" + selected.DurationSeconds +
+                    " --monitor=" + selected.Monitor +
                     " --preview-id=" + id + (selected.SoundEnabled ? "" : " --mute");
                 string exe = System.Reflection.Assembly.GetExecutingAssembly().Location;
                 ProgramLog.Write("Starting preview: " + args);
@@ -2081,6 +2182,7 @@ namespace NewYearFireworks
                 });
                 if (preview == null) throw new InvalidOperationException("Процесс не запущен.");
                 previewStarted = DateTime.UtcNow;
+                previewDuration = selected.DurationSeconds;
                 stopRequested = false;
                 previewButton.IsEnabled = false;
                 stopButton.IsEnabled = true;
@@ -2121,7 +2223,7 @@ namespace NewYearFireworks
                         : "Ошибка эффекта (код " + code + "). Журнал: " + ProgramLog.LogPath);
                 }
                 else if ((stopRequested && DateTime.UtcNow >= stopDeadline) ||
-                         DateTime.UtcNow - previewStarted > TimeSpan.FromSeconds(20))
+                         DateTime.UtcNow - previewStarted > TimeSpan.FromSeconds(previewDuration + 15))
                 {
                     preview.Kill();
                     ProgramLog.Write("Preview forced to stop after timeout");
@@ -2147,6 +2249,13 @@ namespace NewYearFireworks
             if (scheduledPreview && schedulerEnabled)
                 PlanNext();
             scheduledPreview = false;
+        }
+
+        internal void StartAtLogon()
+        {
+            if (DateTime.Today > settings.EndDate) { Close(); return; }
+            EnableSchedule();
+            if (schedulerEnabled && tray != null) HideToTray();
         }
 
         private void EnableSchedule()
@@ -2287,6 +2396,53 @@ namespace NewYearFireworks
 
         private static readonly Uri IconUri = new Uri("pack://application:,,,/NewYearFireworks;component/Assets/NewYearFireworks.ico", UriKind.Absolute);
 
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
+
+        private void ApplyNativeWindowIcon()
+        {
+            try
+            {
+                using (Stream stream = Application.GetResourceStream(IconUri).Stream)
+                using (var icon = new System.Drawing.Icon(stream, System.Windows.Forms.SystemInformation.IconSize))
+                    largeWindowIcon = (System.Drawing.Icon)icon.Clone();
+                SendMessage(new WindowInteropHelper(this).Handle, 0x0080, new IntPtr(1), largeWindowIcon.Handle);
+            }
+            catch (Exception ex) { ProgramLog.Write("Window icon: " + ex); }
+        }
+
+        private async System.Threading.Tasks.Task RefreshAutostart()
+        {
+            installAutostart.IsEnabled = removeAutostart.IsEnabled = false;
+            try
+            {
+                bool exists = await System.Threading.Tasks.Task.Run(() => StartupTask.Exists());
+                autostartStatus.Text = exists ? "Задача автозагрузки зарегистрирована." : "Задача автозагрузки не найдена.";
+            }
+            catch (Exception ex) { autostartStatus.Text = "Проверка автозагрузки: " + ex.Message; }
+            finally { installAutostart.IsEnabled = removeAutostart.IsEnabled = true; }
+        }
+
+        private async System.Threading.Tasks.Task ChangeAutostart(bool enable)
+        {
+            if (enable)
+            {
+                ProgramSettings candidate = ReadFullSettings();
+                if (candidate == null) return;
+                try { candidate.Save(); settings = candidate; }
+                catch (Exception ex) { status.Text = "Не удалось сохранить настройки: " + ex.Message; return; }
+                if (MessageBox.Show(this, "Разрешить запуск NewYearFireworks при входе в Windows?\nАвтоматические эффекты будут действовать только в заданный период.", "Автозагрузка", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            }
+            installAutostart.IsEnabled = removeAutostart.IsEnabled = false;
+            try
+            {
+                await System.Threading.Tasks.Task.Run(() => { if (enable) StartupTask.Install(); else StartupTask.Remove(); });
+                autostartStatus.Text = enable ? "Автозагрузка включена." : "Автозагрузка удалена.";
+            }
+            catch (Exception ex) { autostartStatus.Text = "Ошибка планировщика: " + ex.Message; ProgramLog.Write(ex.ToString()); }
+            finally { installAutostart.IsEnabled = removeAutostart.IsEnabled = true; }
+        }
+
         private void CreateTray()
         {
             try
@@ -2344,6 +2500,91 @@ namespace NewYearFireworks
             if (!IsVisible) Show();
             if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
             Activate();
+        }
+    }
+
+    internal static class StartupTask
+    {
+        private static string Sid
+        {
+            get { using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
+                return identity.User.Value; }
+        }
+        private static string Name { get { return "NewYearFireworks-" + Sid; } }
+
+        private static int Run(string arguments, out string output)
+        {
+            using (var process = Process.Start(new ProcessStartInfo
+            {
+                FileName = Path.Combine(Environment.SystemDirectory, "schtasks.exe"),
+                Arguments = arguments, UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardOutput = true, RedirectStandardError = true
+            }))
+            {
+                var stdout = process.StandardOutput.ReadToEndAsync();
+                var stderr = process.StandardError.ReadToEndAsync();
+                if (!process.WaitForExit(15000))
+                {
+                    process.Kill();
+                    throw new TimeoutException("Планировщик Windows не ответил.");
+                }
+                output = (stdout.GetAwaiter().GetResult() + " " + stderr.GetAwaiter().GetResult()).Trim();
+                return process.ExitCode;
+            }
+        }
+
+        internal static bool Exists()
+        {
+            string output;
+            return Run("/Query /TN \"" + Name + "\"", out output) == 0;
+        }
+
+        internal static void Remove()
+        {
+            string output;
+            if (Run("/Delete /TN \"" + Name + "\" /F", out output) != 0)
+                throw new InvalidOperationException(output);
+        }
+
+        internal static void Install()
+        {
+            var ns = (System.Xml.Linq.XNamespace)"http://schemas.microsoft.com/windows/2004/02/mit/task";
+            string exe = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            string sid = Sid;
+            var doc = new System.Xml.Linq.XDocument(new System.Xml.Linq.XDeclaration("1.0", "UTF-16", null),
+                new System.Xml.Linq.XElement(ns + "Task", new System.Xml.Linq.XAttribute("version", "1.2"),
+                    new System.Xml.Linq.XElement(ns + "RegistrationInfo",
+                        new System.Xml.Linq.XElement(ns + "Description", "NewYearFireworks — праздничные эффекты в интерактивном сеансе")),
+                    new System.Xml.Linq.XElement(ns + "Triggers",
+                        new System.Xml.Linq.XElement(ns + "LogonTrigger",
+                            new System.Xml.Linq.XElement(ns + "Enabled", "true"),
+                            new System.Xml.Linq.XElement(ns + "UserId", sid))),
+                    new System.Xml.Linq.XElement(ns + "Principals",
+                        new System.Xml.Linq.XElement(ns + "Principal", new System.Xml.Linq.XAttribute("id", "CurrentUser"),
+                            new System.Xml.Linq.XElement(ns + "UserId", sid),
+                            new System.Xml.Linq.XElement(ns + "LogonType", "InteractiveToken"),
+                            new System.Xml.Linq.XElement(ns + "RunLevel", "LeastPrivilege"))),
+                    new System.Xml.Linq.XElement(ns + "Settings",
+                        new System.Xml.Linq.XElement(ns + "MultipleInstancesPolicy", "IgnoreNew"),
+                        new System.Xml.Linq.XElement(ns + "DisallowStartIfOnBatteries", "false"),
+                        new System.Xml.Linq.XElement(ns + "StopIfGoingOnBatteries", "false"),
+                        new System.Xml.Linq.XElement(ns + "ExecutionTimeLimit", "PT0S"),
+                        new System.Xml.Linq.XElement(ns + "Enabled", "true")),
+                    new System.Xml.Linq.XElement(ns + "Actions", new System.Xml.Linq.XAttribute("Context", "CurrentUser"),
+                        new System.Xml.Linq.XElement(ns + "Exec",
+                            new System.Xml.Linq.XElement(ns + "Command", exe),
+                            new System.Xml.Linq.XElement(ns + "Arguments", "--autostart"),
+                            new System.Xml.Linq.XElement(ns + "WorkingDirectory", Path.GetDirectoryName(exe))))));
+            string temp = Path.Combine(Path.GetTempPath(), "NewYearFireworks-" + Guid.NewGuid().ToString("N") + ".xml");
+            try
+            {
+                using (var writer = new StreamWriter(temp, false, System.Text.Encoding.Unicode))
+                    doc.Save(writer);
+                string output;
+                if (Run("/Create /TN \"" + Name + "\" /XML \"" + temp + "\" /F", out output) != 0)
+                    throw new InvalidOperationException(output);
+            }
+            finally { try { File.Delete(temp); } catch (Exception) { } }
         }
     }
 

@@ -6,6 +6,8 @@ namespace NewYearFireworks
     public partial class App : Application
     {
         private System.Threading.Mutex controllerMutex;
+        [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
 
         protected override void OnStartup(StartupEventArgs e)
         {
@@ -22,8 +24,10 @@ namespace NewYearFireworks
                 arg.StartsWith("--brand=", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(arg, "--mute", StringComparison.OrdinalIgnoreCase));
 
+            bool atLogon = Array.Exists(e.Args, arg => string.Equals(arg, "--autostart", StringComparison.OrdinalIgnoreCase));
             if (!standalone)
             {
+                SetCurrentProcessExplicitAppUserModelID("Arena76.NewYearFireworks");
                 bool created;
                 controllerMutex = new System.Threading.Mutex(false,
                     @"Local\NewYearFireworks-controller", out created);
@@ -31,19 +35,52 @@ namespace NewYearFireworks
                 {
                     controllerMutex.Dispose();
                     controllerMutex = null;
-                    MessageBox.Show("Программа уже запущена. Проверьте значок NewYearFireworks в системном трее.",
+                    if (!atLogon) MessageBox.Show("Программа уже запущена. Проверьте значок NewYearFireworks в системном трее.",
                         "NewYearFireworks", MessageBoxButton.OK, MessageBoxImage.Information);
                     Shutdown();
                     return;
                 }
             }
 
+            if (standalone)
+            {
+                ShutdownMode = System.Windows.ShutdownMode.OnLastWindowClose;
+                ProgramSettings settings = ProgramSettings.FromArguments(e.Args);
+                if (settings.Effect == "Random")
+                {
+                    int choice = new Random().Next(settings.Brand == "None" ? 9 : 11);
+                    settings.Effect = choice < 4 ? "Fireworks" :
+                        choice >= 9 ? "Sports" :
+                        new[] { "Snow", "Confetti", "GoldenRain", "Santa", "Greeting" }[choice - 4];
+                }
+
+                var primary = System.Windows.Forms.Screen.PrimaryScreen;
+                var displays = new System.Collections.Generic.List<System.Windows.Forms.Screen>();
+                if (settings.Monitor == "All")
+                {
+                    displays.Add(primary);
+                    foreach (var screen in System.Windows.Forms.Screen.AllScreens)
+                        if (!screen.Primary) displays.Add(screen);
+                }
+                else
+                {
+                    var screen = Array.Find(System.Windows.Forms.Screen.AllScreens,
+                        display => display.DeviceName == settings.Monitor);
+                    displays.Add(screen ?? primary);
+                }
+                for (int index = 0; index < displays.Count; index++)
+                {
+                    var overlay = new MainWindow(settings, displays[index], index == 0);
+                    if (index == 0) MainWindow = overlay;
+                    overlay.Show();
+                }
+                return;
+            }
             ShutdownMode = System.Windows.ShutdownMode.OnMainWindowClose;
-            Window window = standalone
-                ? (Window)new MainWindow(ProgramSettings.FromArguments(e.Args))
-                : new SettingsWindow();
+            var window = new SettingsWindow();
             MainWindow = window;
             window.Show();
+            if (atLogon) window.StartAtLogon();
         }
 
         protected override void OnExit(ExitEventArgs e)
