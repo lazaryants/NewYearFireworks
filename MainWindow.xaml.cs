@@ -551,7 +551,9 @@ namespace NewYearFireworks
                 dc.PushOpacity(alpha);
 
                 Point last = head;
-                for (int j = 0; j < p.TrailCount; j++)
+                int visibleSamples = p.TrailLength < 0.3
+                    ? Math.Min(2, p.TrailCount) : p.TrailCount;
+                for (int j = 0; j < visibleSamples; j++)
                 {
                     int index = (p.TrailHead - j + TrailSamples) % TrailSamples;
                     Point sample = p.Trail[index];
