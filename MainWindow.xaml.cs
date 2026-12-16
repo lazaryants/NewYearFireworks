@@ -27,6 +27,7 @@ namespace NewYearFireworks
         private readonly Action<double, double> updateEffect;
         private readonly FireworkAudio audio;
         private readonly BrandSurface brandSurface;
+        private readonly HolidayChime chime;
         private FrameworkElement effectSurface;
 
         private double previousTime;
@@ -48,8 +49,13 @@ namespace NewYearFireworks
                     requestedBrand = arg.Substring(8);
             }
 
-            // Keep the original single-firework previews and add standalone
-            // holiday effects. Default: randomly select a family per session.
+            BrandKind brand;
+            if (!Enum.TryParse(requestedBrand, true, out brand) ||
+                !Enum.IsDefined(typeof(BrandKind), brand))
+                brand = BrandKind.None;
+
+            // Preserve the individual firework previews. Sports is an
+            // additional family, automatically matched to the selected brand.
             HolidayKind holiday;
             bool isHoliday = Enum.TryParse(requested, true, out holiday) &&
                 Enum.IsDefined(typeof(HolidayKind), holiday);
@@ -57,18 +63,27 @@ namespace NewYearFireworks
             if (string.IsNullOrEmpty(requested) ||
                 string.Equals(requested, "Random", StringComparison.OrdinalIgnoreCase))
             {
-                int choice = new Random().Next(9);
+                int choice = new Random().Next(brand == BrandKind.None ? 9 : 11);
                 isHoliday = choice >= 4;
                 if (isHoliday)
-                    holiday = (HolidayKind)(choice - 4);
+                    holiday = choice >= 9 ? HolidayKind.Sports : (HolidayKind)(choice - 4);
             }
 
             if (isHoliday)
             {
-                // Silent effects do not need to initialize the six media players.
-                HolidaySurface surface = new HolidaySurface(holiday);
-                effectSurface = surface;
-                updateEffect = surface.Update;
+                if (holiday == HolidayKind.Sports)
+                {
+                    SportsSurface surface = new SportsSurface(brand);
+                    effectSurface = surface;
+                    updateEffect = surface.Update;
+                }
+                else
+                {
+                    HolidaySurface surface = new HolidaySurface(holiday);
+                    effectSurface = surface;
+                    updateEffect = surface.Update;
+                }
+                chime = new HolidayChime(holiday);
             }
             else
             {
@@ -85,9 +100,7 @@ namespace NewYearFireworks
             };
             layers.Children.Add(effectSurface);
 
-            BrandKind brand;
-            if (Enum.TryParse(requestedBrand, true, out brand) &&
-                Enum.IsDefined(typeof(BrandKind), brand) && brand != BrandKind.None)
+            if (brand != BrandKind.None)
             {
                 brandSurface = new BrandSurface(brand, isHoliday && holiday == HolidayKind.Greeting);
                 brandSurface.IsHitTestVisible = false;
@@ -120,6 +133,7 @@ namespace NewYearFireworks
                 CompositionTarget.Rendering -= RenderFrame;
                 clock.Stop();
                 if (audio != null) audio.Dispose();
+                if (chime != null) chime.Dispose();
             };
         }
 
@@ -130,7 +144,10 @@ namespace NewYearFireworks
                 return;
 
             if (!clock.IsRunning)
+            {
                 clock.Start();
+                if (chime != null) chime.Play();
+            }
 
             double time = clock.Elapsed.TotalSeconds;
 
@@ -652,7 +669,7 @@ namespace NewYearFireworks
 
     internal enum HolidayKind
     {
-        Snow, Confetti, GoldenRain, Santa, Greeting
+        Snow, Confetti, GoldenRain, Santa, Greeting, Sports
     }
 
     // Lightweight, resolution-independent vector effects. All drawing stays
@@ -1139,6 +1156,329 @@ namespace NewYearFireworks
             dc.DrawRoundedRectangle(accent, InnerStroke, accentRect, 2, 2);
             dc.DrawGeometry(accent, OuterStroke, nameGeometry);
             dc.DrawGeometry(Brushes.White, InnerStroke, wishGeometry);
+            dc.Pop();
+        }
+    }
+
+
+    // A short original festive chime generated as PCM in memory. No external
+    // files, no changes to Windows volume, and no sound on the firework path.
+    internal sealed class HolidayChime : IDisposable
+    {
+        private System.IO.MemoryStream stream;
+        private System.Media.SoundPlayer player;
+
+        public HolidayChime(HolidayKind kind)
+        {
+            try
+            {
+                const int rate = 22050;
+                const int length = rate * 4;
+                double[] samples = new double[length];
+                // Original short motifs, not recordings of existing songs.
+                int[][] motifs =
+                {
+                    new[] { 72, 79, 76, 81, 79, 84 },
+                    new[] { 76, 72, 79, 81, 76, 84 },
+                    new[] { 79, 76, 81, 84, 79, 86 },
+                    new[] { 72, 76, 79, 74, 81, 79, 84 },
+                    new[] { 67, 74, 76, 79, 81, 84 },
+                    new[] { 72, 76, 74, 79, 76, 84 }
+                };
+                int[] notes = motifs[(int)kind];
+                double step = kind == HolidayKind.Santa ? 0.32 : 0.40;
+                for (int n = 0; n < notes.Length; n++)
+                {
+                    int start = (int)((0.12 + n * step) * rate);
+                    double f = 440 * Math.Pow(2, (notes[n] - 69) / 12.0);
+                    for (int k = 0; k < rate * 1.1 && start + k < length; k++)
+                    {
+                        double t = k / (double)rate;
+                        double a = Math.Min(1, t / 0.012) * Math.Exp(-4.8 * t);
+                        double bell = Math.Sin(2 * Math.PI * f * t) +
+                            0.22 * Math.Sin(2 * Math.PI * f * 2.01 * t) * Math.Exp(-5 * t) +
+                            0.10 * Math.Sin(2 * Math.PI * f * 3.0 * t) * Math.Exp(-8 * t);
+                        samples[start + k] += 0.16 * a * bell;
+                    }
+                }
+                stream = new System.IO.MemoryStream();
+                using (var writer = new System.IO.BinaryWriter(stream, System.Text.Encoding.ASCII, true))
+                {
+                    writer.Write(System.Text.Encoding.ASCII.GetBytes("RIFF"));
+                    writer.Write(36 + length * 2);
+                    writer.Write(System.Text.Encoding.ASCII.GetBytes("WAVEfmt "));
+                    writer.Write(16); writer.Write((short)1); writer.Write((short)1);
+                    writer.Write(rate); writer.Write(rate * 2);
+                    writer.Write((short)2); writer.Write((short)16);
+                    writer.Write(System.Text.Encoding.ASCII.GetBytes("data"));
+                    writer.Write(length * 2);
+                    for (int k = 0; k < length; k++)
+                    {
+                        double value = Math.Max(-1, Math.Min(1, samples[k]));
+                        writer.Write((short)(value * 32767));
+                    }
+                }
+                stream.Position = 0;
+                player = new System.Media.SoundPlayer(stream);
+                player.Load();
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine("Holiday chime: " + ex.Message);
+                Dispose();
+            }
+        }
+
+        public void Play()
+        {
+            try { if (player != null) player.Play(); }
+            catch (Exception ex) { Debug.WriteLine("Holiday chime: " + ex.Message); }
+        }
+
+        public void Dispose()
+        {
+            if (player != null)
+            {
+                try { player.Stop(); } catch (Exception) { }
+                player.Dispose();
+                player = null;
+            }
+            if (stream != null) { stream.Dispose(); stream = null; }
+        }
+    }
+
+    internal sealed class SportsSurface : FrameworkElement
+    {
+        private readonly BrandKind brand;
+        private readonly Random random = new Random();
+        private readonly List<SportObject> objects = new List<SportObject>();
+        private double elapsed;
+        private static readonly Brush Ink = B(35, 48, 64);
+        private static readonly Brush Yellow = B(244, 196, 55);
+        private static readonly Brush Green = B(202, 225, 63);
+        private static readonly Brush Blue = B(43, 112, 205);
+        private static readonly Brush Red = B(218, 68, 66);
+        private static readonly Brush Sand = B(244, 173, 74);
+        private static readonly Brush Ice = B(157, 218, 247);
+        private static readonly Brush Granite = B(149, 157, 165);
+        private static readonly Brush GraniteDark = B(91, 103, 117);
+        private static readonly Brush White = B(249, 250, 244);
+        private static readonly Pen Edge = P(Ink, 1.5);
+        private static readonly Pen Seam = P(White, 2.2);
+        private static readonly Pen IceLine = P(Ice, 2);
+        private static readonly Pen GoldLine = P(Sand, 1.5);
+        private static readonly Pen DarkLine = P(Ink, 3);
+        private static readonly Geometry PadelSeam = G("M -17,-18 C 9,-12 9,12 -17,18 M 17,-18 C -9,-12 -9,12 17,18");
+        private static readonly Geometry Panel = G("M 0,0 C -9,-7 -10,-17 0,-25 A 25,25 0 0 1 23,10 C 11,2 5,1 0,0 Z");
+        private static readonly Geometry PanelLine = G("M 0,0 C -9,-7 -10,-17 0,-25");
+        private static readonly Geometry Handle = G("M -12,-7 L -12,-15 Q -12,-18 -8,-18 L 12,-18 L 12,-12 L -5,-12 L -5,-7 Z");
+
+        private sealed class SportObject
+        {
+            public BrandKind Kind;
+            public double X, Start, Speed, Size, Phase, Spin;
+        }
+
+        public SportsSurface(BrandKind brand)
+        {
+            this.brand = brand;
+            bool mixed = brand == BrandKind.Arena76 || brand == BrandKind.None;
+            int count = brand == BrandKind.Curling ? 4 :
+                        brand == BrandKind.Padel ? 18 : mixed ? 13 : 12;
+            BrandKind[] kinds = { BrandKind.Padel, BrandKind.Volleyball,
+                BrandKind.Beach, BrandKind.Curling };
+            for (int n = 0; n < count; n++)
+            {
+                BrandKind kind = mixed ? kinds[n % kinds.Length] : brand;
+                objects.Add(new SportObject
+                {
+                    Kind = kind,
+                    X = 0.09 + random.NextDouble() * 0.82,
+                    Start = n * 0.11 - 0.55,
+                    Speed = 0.85 + random.NextDouble() * 0.45,
+                    Size = (kind == BrandKind.Padel ? 0.58 : 1.0) *
+                        (0.72 + random.NextDouble() * 0.60),
+                    Phase = random.NextDouble() * Math.PI * 2,
+                    Spin = (random.NextDouble() < 0.5 ? -1 : 1) *
+                        (45 + random.NextDouble() * 100)
+                });
+            }
+        }
+
+        private static Brush B(byte r, byte g, byte b)
+        {
+            SolidColorBrush bsh = new SolidColorBrush(Color.FromRgb(r, g, b));
+            bsh.Freeze();
+            return bsh;
+        }
+
+        private static Pen P(Brush brush, double width)
+        {
+            Pen pen = new Pen(brush, width);
+            pen.StartLineCap = PenLineCap.Round;
+            pen.EndLineCap = PenLineCap.Round;
+            pen.LineJoin = PenLineJoin.Round;
+            pen.Freeze();
+            return pen;
+        }
+
+        private static Geometry G(string data)
+        {
+            Geometry g = Geometry.Parse(data);
+            g.Freeze();
+            return g;
+        }
+
+        private static void Line(DrawingContext dc, Pen pen,
+            double x1, double y1, double x2, double y2)
+        {
+            dc.DrawLine(pen, new Point(x1, y1), new Point(x2, y2));
+        }
+
+        private static void Oval(DrawingContext dc, Brush brush, Pen pen,
+            double x, double y, double rx, double ry)
+        {
+            dc.DrawEllipse(brush, pen, new Point(x, y), rx, ry);
+        }
+
+        public void Update(double time, double dt)
+        {
+            elapsed = time;
+            InvalidateVisual();
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            base.OnRender(dc);
+            double w = ActualWidth, h = ActualHeight;
+            if (w <= 0 || h <= 0) return;
+            double scale = Math.Max(0.45, Math.Min(w / 1400, h / 850));
+            double fade = Math.Max(0, Math.Min(1,
+                Math.Min(elapsed / 0.25, (5 - elapsed) / 0.65)));
+            dc.PushOpacity(fade);
+
+            if (brand == BrandKind.Curling)
+            {
+                double t = Math.Max(0, Math.Min(1, elapsed / 4.5));
+                double x = w * (-0.16 + 1.30 * (1 - Math.Pow(1 - t, 1.25)));
+                double y = h * 0.48;
+                dc.PushTransform(new TranslateTransform(x, y));
+                dc.PushTransform(new ScaleTransform(scale * 1.6, scale * 1.6));
+                for (int j = 0; j < 6; j++)
+                {
+                    dc.PushOpacity((6 - j) / 9.0);
+                    Line(dc, IceLine, -36 - j * 18, 6 + j % 2 * 7, -20 - j * 18, 6 + j % 2 * 7);
+                    dc.Pop();
+                }
+                DrawStone(dc, Red);
+                DrawSweeper(dc, 69, -31, elapsed * 10, Blue);
+                DrawSweeper(dc, 115, 25, elapsed * 10 + 1.5, Red);
+                dc.Pop(); dc.Pop();
+            }
+
+            for (int i = 0; i < objects.Count; i++)
+            {
+                SportObject p = objects[i];
+                double age = elapsed - p.Start;
+                if (age < 0) continue;
+                double x, y;
+                if (p.Kind == BrandKind.Curling)
+                {
+                    // Sliding stones, with visibly slower speed than falling balls.
+                    x = w * (-0.1 + (age * (0.18 + 0.035 * p.Speed)) % 1.2);
+                    y = h * (0.17 + 0.48 * p.X);
+                }
+                else
+                {
+                    // Ball drops followed by two damped rebounds, then exits.
+                    double a = age * p.Speed;
+                    x = w * (p.X + 0.045 * Math.Sin(a * 1.8 + p.Phase));
+                    if (a < 1.5)
+                        y = h * (-0.08 + 0.94 * Math.Pow(a / 1.5, 2));
+                    else if (a < 2.55)
+                        y = h * (0.86 - 0.38 * Math.Sin((a - 1.5) / 1.05 * Math.PI));
+                    else if (a < 3.3)
+                        y = h * (0.86 - 0.16 * Math.Sin((a - 2.55) / 0.75 * Math.PI));
+                    else
+                        y = h * (0.86 + 0.7 * (a - 3.3));
+                }
+                if (y > h + 60 * scale || y < -70 * scale) continue;
+                dc.PushTransform(new TranslateTransform(x, y));
+                double size = scale * p.Size;
+                dc.PushTransform(new ScaleTransform(size, size));
+                if (p.Kind == BrandKind.Curling)
+                {
+                    Line(dc, IceLine, -50, 7, -26, 7);
+                    Line(dc, IceLine, -70, 13, -30, 13);
+                    DrawStone(dc, i % 2 == 0 ? Red : Yellow);
+                }
+                else
+                {
+                    dc.PushTransform(new RotateTransform(p.Phase * 50 + age * p.Spin));
+                    DrawBall(dc, p.Kind);
+                    dc.Pop();
+                    if (p.Kind == BrandKind.Beach)
+                    {
+                        for (int j = 0; j < 4; j++)
+                            Oval(dc, Sand, null, -28 - j * 7,
+                                -10 + 12 * Math.Sin(age * 4 + j), 1.5, 1.5);
+                    }
+                }
+                dc.Pop(); dc.Pop();
+            }
+            dc.Pop();
+        }
+
+        private static void DrawBall(DrawingContext dc, BrandKind kind)
+        {
+            if (kind == BrandKind.Padel)
+            {
+                Oval(dc, Green, Edge, 0, 0, 25, 25);
+                dc.DrawGeometry(null, Seam, PadelSeam);
+                Oval(dc, White, null, -8, -10, 3, 2);
+                return;
+            }
+
+            Oval(dc, White, Edge, 0, 0, 25, 25);
+            dc.PushClip(new EllipseGeometry(new Point(0, 0), 24.4, 24.4));
+            Brush[] panels = kind == BrandKind.Beach ?
+                new[] { Sand, Red, Blue } : new[] { Blue, Yellow, Blue };
+            for (int i = 0; i < 3; i++)
+            {
+                dc.PushTransform(new RotateTransform(i * 120));
+                dc.DrawGeometry(panels[i], null, Panel);
+                dc.DrawGeometry(null, Edge, PanelLine);
+                dc.Pop();
+            }
+            dc.Pop();
+            Oval(dc, null, Edge, 0, 0, 25, 25);
+        }
+
+        private static void DrawStone(DrawingContext dc, Brush handle)
+        {
+            Oval(dc, GraniteDark, Edge, 0, 7, 28, 12);
+            dc.DrawRectangle(Granite, null, new Rect(-27, -4, 54, 11));
+            Oval(dc, Granite, Edge, 0, -4, 28, 12);
+            Oval(dc, handle, Edge, 0, -6, 19, 7);
+            dc.DrawGeometry(handle, Edge, Handle);
+            Line(dc, Seam, -17, -7, -11, -9);
+        }
+
+        private static void DrawSweeper(DrawingContext dc, double x, double y, double phase, Brush shirt)
+        {
+            dc.PushTransform(new TranslateTransform(x, y));
+            double step = Math.Sin(phase) * 9;
+            Line(dc, DarkLine, 0, 0, -8 + step, 17);
+            Line(dc, DarkLine, 0, 0, 10 - step, 17);
+            Line(dc, DarkLine, -8 + step, 17, -14 + step, 19);
+            Line(dc, DarkLine, 10 - step, 17, 15 - step, 19);
+            dc.DrawRoundedRectangle(shirt, Edge, new Rect(-9, -23, 18, 25), 5, 5);
+            Oval(dc, White, Edge, 0, -29, 7, 7);
+            double sweep = Math.Sin(phase * 0.8) * 10;
+            Line(dc, DarkLine, -6, -15, 11, -4);
+            Line(dc, DarkLine, 7, -17, 16, -5);
+            Line(dc, GoldLine, 9, -9, 29 + sweep, 25);
+            dc.DrawRoundedRectangle(Yellow, Edge, new Rect(20 + sweep, 23, 19, 5), 2, 2);
             dc.Pop();
         }
     }
