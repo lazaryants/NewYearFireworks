@@ -32,20 +32,70 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force dist | Out-Null
-          Compress-Archive -Path 'bin\Release\NewYearFireworks.exe','bin\Release\NewYearFireworks.exe.config','README.md' -DestinationPath 'dist\NewYearFireworks-Portable-1.0.0-rc1.zip' -Force
+          Compress-Archive -Path 'bin\Release\NewYearFireworks.exe','bin\Release\NewYearFireworks.exe.config','README.md' -DestinationPath 'dist\NewYearFireworks-Portable-1.0.0.zip' -Force
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
           if (-not (Test-Path $iscc)) { throw 'Inno Setup compiler not found' }
           & $iscc 'installer\NewYearFireworks.iss'
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
-          if (-not (Test-Path 'dist\NewYearFireworks-Setup-1.0.0-rc1.exe')) { throw 'Installer not built' }
+          if (-not (Test-Path 'dist\NewYearFireworks-Setup-1.0.0.exe')) { throw 'Installer not built' }
           Get-ChildItem dist -File | ForEach-Object {
             $hash = Get-FileHash $_.FullName -Algorithm SHA256
             "$($hash.Hash.ToLowerInvariant())  $($_.Name)"
           } | Set-Content 'dist\SHA256SUMS.txt' -Encoding ascii
-      - name: Upload unsigned test packages
+      - name: Upload unsigned packages
         uses: actions/upload-artifact@v4
         with:
-          name: NewYearFireworks-1.0.0-rc1
+          name: NewYearFireworks-1.0.0
           path: dist/*
           if-no-files-found: error
           retention-days: 14
+
+  publish-v1:
+    if: github.ref == 'refs/heads/master'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: newyearfireworks-release-v1.0.0
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: NewYearFireworks-1.0.0
+          path: dist
+      - name: Publish first stable release once
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if gh release view v1.0.0 --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "Release v1.0.0 already exists; leaving it unchanged."
+            exit 0
+          fi
+          if gh api "repos/$GH_REPO/git/ref/tags/v1.0.0" >/dev/null 2>&1; then
+            echo "Tag v1.0.0 already exists without a visible release; review manually."
+            exit 1
+          fi
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          cat > release-notes.md <<'NOTES'
+          First stable release of NewYearFireworks for Windows 10/11 (.NET Framework 4.8).
+
+          - Six firework styles and seasonal effects, sports themes, audio.
+          - Settings, randomized scheduling, tray controls and optional logon task.
+          - Configurable effect duration and monitor selection.
+          - Per-user installer, uninstaller and portable archive.
+          - Local Authenticode signing scripts (certificate/private key remain local).
+
+          GitHub packages are unsigned. Verify SHA-256 before use.
+          Multi-monitor behavior still needs practical testing. Use on authorized computers only.
+          NOTES
+          gh release create v1.0.0 \
+            dist/NewYearFireworks-Setup-1.0.0.exe \
+            dist/NewYearFireworks-Portable-1.0.0.zip \
+            dist/SHA256SUMS.txt \
+            --repo "$GH_REPO" --target "$GITHUB_SHA" \
+            --title "NewYearFireworks 1.0.0" --notes-file release-notes.md

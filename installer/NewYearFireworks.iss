@@ -1,5 +1,5 @@
 #define MyAppName "NewYearFireworks"
-#define MyAppVersion "1.0.0-rc1"
+#define MyAppVersion "1.0.0"
 
 [Setup]
 AppId={{9349E0F9-21AC-44EB-84AE-236FE595C6C3}
@@ -12,7 +12,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 MinVersion=10.0
 OutputDir=..\dist
-OutputBaseFilename=NewYearFireworks-Setup-1.0.0-rc1
+OutputBaseFilename=NewYearFireworks-Setup-1.0.0
 SetupIconFile=..\Assets\NewYearFireworks.ico
 UninstallDisplayIcon={app}\NewYearFireworks.exe
 AppMutex=Local\NewYearFireworks-controller
