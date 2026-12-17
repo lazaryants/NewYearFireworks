@@ -35,9 +35,9 @@ namespace NewYearFireworks
 
         public NetworkLabWindow()
         {
-            Title = "Arena76 Network Lab 0.4 — локальная диагностика";
-            Width = 900;
-            Height = 650;
+            Title = "Arena76 Network Lab 0.5 — локальная диагностика";
+            Width = 1160;
+            Height = 780;
             MinWidth = 450;
             MinHeight = 340;
             MaxWidth = SystemParameters.WorkArea.Width;
@@ -48,7 +48,7 @@ namespace NewYearFireworks
             var header = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
             header.Children.Add(new TextBlock
             {
-                Text = "Network Lab 0.4",
+                Text = "Network Lab 0.5",
                 FontSize = 25,
                 FontWeight = FontWeights.SemiBold
             });
@@ -123,6 +123,12 @@ namespace NewYearFireworks
 
         public sealed class ProbeResult
         {
+            public int Series { get; set; }
+            public string Experiment { get; set; }
+            public string Time { get; set; }
+            public string TargetUrl { get; set; }
+            public string GeoSource { get; set; }
+            public long Milliseconds { get; set; }
             public string Resource { get; set; }
             public string IP { get; set; }
             public string Country { get; set; }
@@ -149,17 +155,21 @@ namespace NewYearFireworks
                 new ProbeTarget { Name = "ipify IPv6", Url = new Uri("https://api6.ipify.org/"), Format = "text" },
                 new ProbeTarget { Name = "ipify dual-stack", Url = new Uri("https://api64.ipify.org/"), Format = "text" },
                 new ProbeTarget { Name = "IPgeo", Url = new Uri("https://api.ipgeo.ru/"), Format = "ipgeo" },
-                new ProbeTarget { Name = "WhatIsMyIP.ru", Url = new Uri("https://whatismyip.ru/api/json"), Format = "whatismyip" }
+                new ProbeTarget { Name = "WhatIsMyIP.ru", Url = new Uri("https://whatismyip.ru/api/json"), Format = "whatismyip" },
+                new ProbeTarget { Name = "ipwho.is (Geo / ASN)", Url = new Uri("https://ipwho.is/?fields=ip,success,message,country,country_code,connection.asn,connection.org,connection.isp"), Format = "ipwho" }
             };
             var checks = new List<CheckBox>();
             var choices = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
             foreach (var target in targets)
             {
-                var check = new CheckBox { Content = target.Name, IsChecked = true, ToolTip = target.Url.AbsoluteUri, Margin = new Thickness(0, 0, 14, 4) };
+                var check = new CheckBox { Content = target.Name, IsChecked = target.Format != "ipwho", ToolTip = target.Url.AbsoluteUri, Margin = new Thickness(0, 0, 14, 4) };
                 checks.Add(check);
                 choices.Children.Add(check);
             }
             top.Children.Add(choices);
+            var experiment = new TextBox { Padding = new Thickness(5), Margin = new Thickness(0, 0, 0, 6), MaxLength = 120 };
+            top.Children.Add(new TextBlock { Text = "Название эксперимента (например, контрольное подключение):" });
+            top.Children.Add(experiment);
             var custom = new CheckBox { Content = "Свой HTTPS-ресурс (ответ: IP обычным текстом)", Margin = new Thickness(0, 0, 0, 4) };
             var url = new TextBox { Margin = new Thickness(0, 0, 0, 6), Padding = new Thickness(5) };
             top.Children.Add(custom);
@@ -174,6 +184,8 @@ namespace NewYearFireworks
             var controls = new WrapPanel();
             controls.Children.Add(run);
             controls.Children.Add(save);
+            var csv = new Button { Content = "Экспорт истории CSV…", Margin = new Thickness(0, 6, 8, 6), Padding = new Thickness(8), IsEnabled = false };
+            controls.Children.Add(csv);
             top.Children.Add(controls);
             var state = new TextBlock { Text = "Готово к ручной проверке.", Margin = new Thickness(0, 0, 0, 6), TextWrapping = TextWrapping.Wrap };
             top.Children.Add(state);
@@ -181,35 +193,28 @@ namespace NewYearFireworks
             panel.Children.Add(top);
 
             var rows = new ObservableCollection<ProbeResult>();
-            var table = new DataGrid
-            {
-                ItemsSource = rows, AutoGenerateColumns = false, IsReadOnly = true,
-                CanUserAddRows = false, CanUserDeleteRows = false,
-                HeadersVisibility = DataGridHeadersVisibility.Column, Height = 145,
-                Margin = new Thickness(0, 0, 0, 6)
-            };
-            foreach (var column in new[] {
-                new[] { "Ресурс", "Resource" }, new[] { "IP", "IP" },
-                new[] { "Страна", "Country" }, new[] { "ASN", "ASN" },
-                new[] { "Организация", "Organization" }, new[] { "HTTP", "HTTP" },
-                new[] { "Время", "Elapsed" }, new[] { "Результат", "Status" }
-            })
-                table.Columns.Add(new DataGridTextColumn
-                {
-                    Header = column[0], Binding = new System.Windows.Data.Binding(column[1]),
-                    Width = DataGridLength.Auto
-                });
-            DockPanel.SetDock(table, Dock.Top);
-            panel.Children.Add(table);
-
+            var history = new ObservableCollection<ProbeResult>();
+            int series = 0;
             var results = new TextBox
             {
-                IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
+                IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.NoWrap,
                 FontFamily = new FontFamily("Consolas"), FontSize = 12,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
                 Padding = new Thickness(6)
             };
-            panel.Children.Add(results);
+            var views = new TabControl();
+            views.Items.Add(new TabItem { Header = "Последняя серия", Content = CreateResultGrid(rows, false) });
+            views.Items.Add(new TabItem { Header = "История всех серий", Content = CreateResultGrid(history, true) });
+            views.Items.Add(new TabItem { Header = "Журнал", Content = results });
+            panel.Children.Add(views);
+            csv.Click += (sender, args) =>
+            {
+                var dialog = new SaveFileDialog { Filter = "CSV для Excel (*.csv)|*.csv", DefaultExt = ".csv", AddExtension = true, FileName = "network-history-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".csv" };
+                if (dialog.ShowDialog() != true) return;
+                try { SaveHistoryCsv(dialog.FileName, history); }
+                catch (Exception ex) { MessageBox.Show("Не удалось сохранить CSV: " + ex.Message); }
+            };
             save.Click += (sender, args) =>
             {
                 var dialog = new SaveFileDialog { Filter = "Текстовый файл (*.txt)|*.txt", DefaultExt = ".txt", AddExtension = true, FileName = "https-tests-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".txt" };
@@ -235,11 +240,17 @@ namespace NewYearFireworks
                 if (selected.Count == 0) { state.Text = "Выберите хотя бы один ресурс."; return; }
                 run.IsEnabled = false;
                 save.IsEnabled = false;
+                csv.IsEnabled = false;
+                experiment.IsEnabled = false;
                 choices.IsEnabled = false;
                 custom.IsEnabled = false;
                 url.IsEnabled = false;
                 rows.Clear();
-                results.AppendText("=== Manual batch: " + DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss zzz") + " ===" + Environment.NewLine);
+                views.SelectedIndex = 0;
+                int number = ++series;
+                string name = experiment.Text.Trim();
+                if (name.Length == 0) name = "Серия " + number;
+                results.AppendText("=== Manual batch " + number + ": " + name + " | " + DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss zzz") + " ===" + Environment.NewLine);
                 try
                 {
                     for (int i = 0; i < selected.Count; i++)
@@ -247,20 +258,83 @@ namespace NewYearFireworks
                         var target = selected[i];
                         state.Text = (i + 1) + "/" + selected.Count + ": " + target.Name;
                         var result = await Task.Run(() => ProbeAsync(target));
+                        result.Series = number;
+                        result.Experiment = name;
                         rows.Add(result);
+                        history.Add(result);
                         results.AppendText(result.Detail + Environment.NewLine + Environment.NewLine);
                         results.ScrollToEnd();
                     }
-                    state.Text = "Проверка завершена. Таблица — последний набор; журнал — весь сеанс.";
+                    state.Text = "Серия " + number + " завершена. В истории " + history.Count + " результатов. Сохраните CSV или TXT до закрытия окна.";
                 }
                 catch (Exception ex) { state.Text = "Ошибка проверки: " + ex.Message; }
                 finally
                 {
                     run.IsEnabled = true; choices.IsEnabled = true; custom.IsEnabled = true; url.IsEnabled = true;
                     save.IsEnabled = results.Text.Length > 0;
+                    csv.IsEnabled = history.Count > 0;
+                    experiment.IsEnabled = true;
                 }
             };
             return panel;
+        }
+
+        private static DataGrid CreateResultGrid(ObservableCollection<ProbeResult> rows, bool includeSeries)
+        {
+            var grid = new DataGrid
+            {
+                ItemsSource = rows, AutoGenerateColumns = false, IsReadOnly = true,
+                CanUserAddRows = false, CanUserDeleteRows = false,
+                HeadersVisibility = DataGridHeadersVisibility.Column,
+                EnableRowVirtualization = true, EnableColumnVirtualization = true,
+                AlternatingRowBackground = new SolidColorBrush(Color.FromRgb(245, 248, 252)),
+                GridLinesVisibility = DataGridGridLinesVisibility.Horizontal
+            };
+            var columns = new List<string[]>();
+            if (includeSeries)
+            {
+                columns.Add(new[] { "№", "Series" });
+                columns.Add(new[] { "Эксперимент", "Experiment" });
+                columns.Add(new[] { "Время теста", "Time" });
+            }
+            columns.AddRange(new[] {
+                new[] { "Ресурс", "Resource" }, new[] { "IP", "IP" },
+                new[] { "Страна", "Country" }, new[] { "ASN", "ASN" },
+                new[] { "Организация", "Organization" }, new[] { "Источник гео", "GeoSource" },
+                new[] { "HTTP", "HTTP" }, new[] { "мс", "Milliseconds" }, new[] { "Результат", "Status" }
+            });
+            foreach (var column in columns)
+                grid.Columns.Add(new DataGridTextColumn
+                {
+                    Header = column[0], Binding = new System.Windows.Data.Binding(column[1]),
+                    Width = DataGridLength.Auto, MaxWidth = 340
+                });
+            return grid;
+        }
+
+        // CSV: quote every field; keep arbitrary labels and server strings from
+        // being interpreted as formulas when opened in spreadsheet software.
+        private static string CsvField(string value)
+        {
+            value = (value ?? "").Replace("\r", " ").Replace("\n", " ").Replace("\t", " ");
+            string trimmed = value.TrimStart();
+            if (trimmed.Length > 0 && "=+-@".IndexOf(trimmed[0]) >= 0)
+                value = "'" + value;
+            return "\"" + value.Replace("\"", "\"\"") + "\"";
+        }
+
+        private static void SaveHistoryCsv(string path, IEnumerable<ProbeResult> history)
+        {
+            using (var writer = new StreamWriter(path, false, new UTF8Encoding(true)))
+            {
+                writer.WriteLine(string.Join(";", new[] { "Серия", "Эксперимент", "Время", "Ресурс", "URL", "IP", "Страна", "ASN", "Организация", "Источник гео", "HTTP", "Время, мс", "Результат" }.Select(CsvField)));
+                foreach (var row in history)
+                    writer.WriteLine(string.Join(";", new[] {
+                        row.Series.ToString(CultureInfo.InvariantCulture), row.Experiment, row.Time,
+                        row.Resource, row.TargetUrl, row.IP, row.Country, row.ASN, row.Organization,
+                        row.GeoSource, row.HTTP, row.Milliseconds.ToString(CultureInfo.InvariantCulture), row.Status
+                    }.Select(CsvField)));
+            }
         }
 
         private static string JsonField(IDictionary<string, object> obj, string key)
@@ -272,7 +346,7 @@ namespace NewYearFireworks
 
         private static async Task<ProbeResult> ProbeAsync(ProbeTarget target)
         {
-            var result = new ProbeResult { Resource = target.Name, IP = "—", Country = "—", ASN = "—", Organization = "—", HTTP = "—", Status = "Нет результата" };
+            var result = new ProbeResult { Resource = target.Name, TargetUrl = target.Url.AbsoluteUri, Time = DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss zzz"), IP = "—", Country = "—", ASN = "—", Organization = "—", GeoSource = "—", HTTP = "—", Status = "Нет результата" };
             var output = new StringBuilder();
             output.AppendLine("Time: " + DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss zzz"));
             output.AppendLine("Target: " + target.Url.AbsoluteUri);
@@ -314,7 +388,24 @@ namespace NewYearFireworks
                                 if (json == null) throw new InvalidDataException("Expected a JSON object.");
                                 ip = JsonField(json, "ip");
                                 if (target.Format == "ipgeo")
+                                {
                                     result.Country = JsonField(json, "country");
+                                    result.GeoSource = string.IsNullOrWhiteSpace(result.Country) ? "Нет геоданных" : "IPgeo";
+                                }
+                                else if (target.Format == "ipwho")
+                                {
+                                    object success;
+                                    if (!json.TryGetValue("success", out success) || !(success is bool) || !(bool)success)
+                                        throw new InvalidDataException("API: " + JsonField(json, "message"));
+                                    object connection;
+                                    var details = json.TryGetValue("connection", out connection) ? connection as IDictionary<string, object> : null;
+                                    result.Country = JsonField(json, "country_code");
+                                    if (string.IsNullOrWhiteSpace(result.Country)) result.Country = JsonField(json, "country");
+                                    result.ASN = JsonField(details, "asn");
+                                    result.Organization = JsonField(details, "org");
+                                    if (string.IsNullOrWhiteSpace(result.Organization)) result.Organization = JsonField(details, "isp");
+                                    result.GeoSource = "ipwho.is";
+                                }
                                 else
                                 {
                                     object geo;
@@ -324,6 +415,8 @@ namespace NewYearFireworks
                                     result.ASN = JsonField(details, "asn");
                                     result.Organization = JsonField(details, "org");
                                     if (string.IsNullOrWhiteSpace(result.Organization)) result.Organization = JsonField(details, "isp");
+                                    string source = JsonField(details, "source");
+                                    result.GeoSource = string.IsNullOrWhiteSpace(source) || source == "none" ? "Нет источника гео" : "WhatIsMyIP: " + source;
                                 }
                             }
                             IPAddress address;
@@ -340,11 +433,15 @@ namespace NewYearFireworks
             if (string.IsNullOrWhiteSpace(result.Country)) result.Country = "—";
             if (string.IsNullOrWhiteSpace(result.ASN)) result.ASN = "—";
             if (string.IsNullOrWhiteSpace(result.Organization)) result.Organization = "—";
-            result.Elapsed = watch.ElapsedMilliseconds + " ms";
+            if (result.ASN != "—" && result.ASN.All(char.IsDigit)) result.ASN = "AS" + result.ASN;
+            if (result.Country == "—" && result.ASN == "—" && result.Organization == "—" && target.Format != "text") result.GeoSource = "Нет геоданных";
+            result.Milliseconds = watch.ElapsedMilliseconds;
+            result.Elapsed = result.Milliseconds + " ms";
             output.AppendLine("Server-reported IP: " + result.IP);
             output.AppendLine("Country (service data): " + result.Country);
             output.AppendLine("ASN (service data): " + result.ASN);
             output.AppendLine("Organization (service data): " + result.Organization);
+            output.AppendLine("Geo source: " + result.GeoSource);
             output.AppendLine("Result: " + result.Status);
             output.AppendLine("Total elapsed: " + result.Elapsed);
             output.AppendLine("Only this request; not a VPN peer or other application's connection.");
@@ -367,7 +464,7 @@ namespace NewYearFireworks
                         + Environment.NewLine + CompareSnapshots(previousSnapshot, current);
                 previousSnapshot = current;
                 previousTime = time;
-                report.Text = "Arena76 Network Lab 0.4 — manual local snapshot" + Environment.NewLine
+                report.Text = "Arena76 Network Lab 0.5 — manual local snapshot" + Environment.NewLine
                     + "Time: " + time + Environment.NewLine + current;
                 report.ScrollToHome();
                 changes.ScrollToHome();
