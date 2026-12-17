@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Collections.ObjectModel;
+using System.Web.Script.Serialization;
 using System.Net;
 using System.Net.Http;
 using System.Threading;
@@ -33,7 +35,7 @@ namespace NewYearFireworks
 
         public NetworkLabWindow()
         {
-            Title = "Arena76 Network Lab 0.3 — локальная диагностика";
+            Title = "Arena76 Network Lab 0.4 — локальная диагностика";
             Width = 900;
             Height = 650;
             MinWidth = 450;
@@ -46,7 +48,7 @@ namespace NewYearFireworks
             var header = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
             header.Children.Add(new TextBlock
             {
-                Text = "Network Lab 0.3",
+                Text = "Network Lab 0.4",
                 FontSize = 25,
                 FontWeight = FontWeights.SemiBold
             });
@@ -112,37 +114,101 @@ namespace NewYearFireworks
         }
 
 
+        private sealed class ProbeTarget
+        {
+            public string Name { get; set; }
+            public Uri Url { get; set; }
+            public string Format { get; set; }
+        }
+
+        public sealed class ProbeResult
+        {
+            public string Resource { get; set; }
+            public string IP { get; set; }
+            public string Country { get; set; }
+            public string ASN { get; set; }
+            public string Organization { get; set; }
+            public string HTTP { get; set; }
+            public string Elapsed { get; set; }
+            public string Status { get; set; }
+            public string Detail { get; set; }
+        }
+
         private static UIElement CreateProbePanel()
         {
             var panel = new DockPanel { Margin = new Thickness(10), LastChildFill = true };
             var top = new StackPanel();
             top.Children.Add(new TextBlock
             {
-                Text = "Введите URL собственного HTTPS-сервера, возвращающего IP адрес запроса обычным текстом. Сервер увидит адрес соединения. Никакие снимки сети, ключи или другие данные ему не отправляются.",
-                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8)
+                Text = "Выберите ресурсы. Каждый выбранный сервер получит один обычный HTTPS GET и увидит адрес этого соединения. Снимки, ключи и файлы не отправляются.",
+                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6)
             });
+            var targets = new[]
+            {
+                new ProbeTarget { Name = "ipify IPv4", Url = new Uri("https://api.ipify.org/"), Format = "text" },
+                new ProbeTarget { Name = "ipify IPv6", Url = new Uri("https://api6.ipify.org/"), Format = "text" },
+                new ProbeTarget { Name = "ipify dual-stack", Url = new Uri("https://api64.ipify.org/"), Format = "text" },
+                new ProbeTarget { Name = "IPgeo", Url = new Uri("https://api.ipgeo.ru/"), Format = "ipgeo" },
+                new ProbeTarget { Name = "WhatIsMyIP.ru", Url = new Uri("https://whatismyip.ru/api/json"), Format = "whatismyip" }
+            };
+            var checks = new List<CheckBox>();
+            var choices = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+            foreach (var target in targets)
+            {
+                var check = new CheckBox { Content = target.Name, IsChecked = true, ToolTip = target.Url.AbsoluteUri, Margin = new Thickness(0, 0, 14, 4) };
+                checks.Add(check);
+                choices.Children.Add(check);
+            }
+            top.Children.Add(choices);
+            var custom = new CheckBox { Content = "Свой HTTPS-ресурс (ответ: IP обычным текстом)", Margin = new Thickness(0, 0, 0, 4) };
             var url = new TextBox { Margin = new Thickness(0, 0, 0, 6), Padding = new Thickness(5) };
-            top.Children.Add(new TextBlock { Text = "URL тестового сервера (HTTPS):" });
+            top.Children.Add(custom);
             top.Children.Add(url);
             top.Children.Add(new TextBlock
             {
-                Text = "Используются системные настройки прокси .NET/Windows (возможна обработка PAC/WPAD). Семейство IP определяется по ответу, не принудительно. Редиректы запрещены.",
+                Text = "Системная политика прокси Windows/.NET; редиректы запрещены. Страна и ASN — сведения сервиса, не доказательство местоположения или VPN.",
                 TextWrapping = TextWrapping.Wrap
             });
-            var run = new Button { Content = "Выполнить один HTTPS-тест", Margin = new Thickness(0, 8, 0, 8), Padding = new Thickness(8), HorizontalAlignment = HorizontalAlignment.Left };
-            top.Children.Add(run);
+            var run = new Button { Content = "Проверить выбранные ресурсы", Margin = new Thickness(0, 6, 8, 6), Padding = new Thickness(8) };
+            var save = new Button { Content = "Сохранить журнал TXT…", Margin = new Thickness(0, 6, 8, 6), Padding = new Thickness(8), IsEnabled = false };
+            var controls = new WrapPanel();
+            controls.Children.Add(run);
+            controls.Children.Add(save);
+            top.Children.Add(controls);
+            var state = new TextBlock { Text = "Готово к ручной проверке.", Margin = new Thickness(0, 0, 0, 6), TextWrapping = TextWrapping.Wrap };
+            top.Children.Add(state);
             DockPanel.SetDock(top, Dock.Top);
             panel.Children.Add(top);
+
+            var rows = new ObservableCollection<ProbeResult>();
+            var table = new DataGrid
+            {
+                ItemsSource = rows, AutoGenerateColumns = false, IsReadOnly = true,
+                CanUserAddRows = false, CanUserDeleteRows = false,
+                HeadersVisibility = DataGridHeadersVisibility.Column, Height = 145,
+                Margin = new Thickness(0, 0, 0, 6)
+            };
+            foreach (var column in new[] {
+                new[] { "Ресурс", "Resource" }, new[] { "IP", "IP" },
+                new[] { "Страна", "Country" }, new[] { "ASN", "ASN" },
+                new[] { "Организация", "Organization" }, new[] { "HTTP", "HTTP" },
+                new[] { "Время", "Elapsed" }, new[] { "Результат", "Status" }
+            })
+                table.Columns.Add(new DataGridTextColumn
+                {
+                    Header = column[0], Binding = new System.Windows.Data.Binding(column[1]),
+                    Width = DataGridLength.Auto
+                });
+            DockPanel.SetDock(table, Dock.Top);
+            panel.Children.Add(table);
+
             var results = new TextBox
             {
                 IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
-                FontFamily = new FontFamily("Consolas"), FontSize = 13,
+                FontFamily = new FontFamily("Consolas"), FontSize = 12,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 Padding = new Thickness(6)
             };
-            var save = new Button { Content = "Сохранить HTTPS-тесты TXT…", Margin = new Thickness(0, 8, 0, 0), Padding = new Thickness(8), HorizontalAlignment = HorizontalAlignment.Left, IsEnabled = false };
-            DockPanel.SetDock(save, Dock.Bottom);
-            panel.Children.Add(save);
             panel.Children.Add(results);
             save.Click += (sender, args) =>
             {
@@ -153,33 +219,63 @@ namespace NewYearFireworks
             };
             run.Click += async (sender, args) =>
             {
-                Uri target;
-                if (!Uri.TryCreate(url.Text.Trim(), UriKind.Absolute, out target)
-                    || target.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(target.UserInfo)
-                    || !string.IsNullOrEmpty(target.Query) || !string.IsNullOrEmpty(target.Fragment))
+                var selected = targets.Where((target, index) => checks[index].IsChecked == true).ToList();
+                if (custom.IsChecked == true)
                 {
-                    MessageBox.Show("Укажите HTTPS URL без учётных данных, параметров запроса и фрагмента.");
-                    return;
+                    Uri target;
+                    if (!Uri.TryCreate(url.Text.Trim(), UriKind.Absolute, out target)
+                        || target.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(target.UserInfo)
+                        || !string.IsNullOrEmpty(target.Query) || !string.IsNullOrEmpty(target.Fragment))
+                    {
+                        MessageBox.Show("Укажите собственный HTTPS URL без учётных данных, параметров и фрагмента.");
+                        return;
+                    }
+                    selected.Add(new ProbeTarget { Name = "Свой ресурс", Url = target, Format = "text" });
                 }
+                if (selected.Count == 0) { state.Text = "Выберите хотя бы один ресурс."; return; }
                 run.IsEnabled = false;
+                save.IsEnabled = false;
+                choices.IsEnabled = false;
+                custom.IsEnabled = false;
                 url.IsEnabled = false;
+                rows.Clear();
+                results.AppendText("=== Manual batch: " + DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss zzz") + " ===" + Environment.NewLine);
                 try
                 {
-                    string result = await Task.Run(() => ProbeAsync(target));
-                    results.AppendText(result + Environment.NewLine + Environment.NewLine);
-                    results.ScrollToEnd();
-                    save.IsEnabled = true;
+                    for (int i = 0; i < selected.Count; i++)
+                    {
+                        var target = selected[i];
+                        state.Text = (i + 1) + "/" + selected.Count + ": " + target.Name;
+                        var result = await Task.Run(() => ProbeAsync(target));
+                        rows.Add(result);
+                        results.AppendText(result.Detail + Environment.NewLine + Environment.NewLine);
+                        results.ScrollToEnd();
+                    }
+                    state.Text = "Проверка завершена. Таблица — последний набор; журнал — весь сеанс.";
                 }
-                finally { run.IsEnabled = true; url.IsEnabled = true; }
+                catch (Exception ex) { state.Text = "Ошибка проверки: " + ex.Message; }
+                finally
+                {
+                    run.IsEnabled = true; choices.IsEnabled = true; custom.IsEnabled = true; url.IsEnabled = true;
+                    save.IsEnabled = results.Text.Length > 0;
+                }
             };
             return panel;
         }
 
-        private static async Task<string> ProbeAsync(Uri target)
+        private static string JsonField(IDictionary<string, object> obj, string key)
         {
+            object value;
+            if (obj == null || !obj.TryGetValue(key, out value) || value == null) return "";
+            return Convert.ToString(value, CultureInfo.InvariantCulture);
+        }
+
+        private static async Task<ProbeResult> ProbeAsync(ProbeTarget target)
+        {
+            var result = new ProbeResult { Resource = target.Name, IP = "—", Country = "—", ASN = "—", Organization = "—", HTTP = "—", Status = "Нет результата" };
             var output = new StringBuilder();
             output.AppendLine("Time: " + DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss zzz"));
-            output.AppendLine("Target: " + target.AbsoluteUri);
+            output.AppendLine("Target: " + target.Url.AbsoluteUri);
             output.AppendLine("Proxy policy: Windows system settings");
             var watch = Stopwatch.StartNew();
             try
@@ -193,14 +289,15 @@ namespace NewYearFireworks
                 using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
                 {
                     client.Timeout = TimeSpan.FromSeconds(15);
-                    using (var response = await client.GetAsync(target, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false))
+                    using (var response = await client.GetAsync(target.Url, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false))
                     {
-                        output.AppendLine("HTTP: " + (int)response.StatusCode);
+                        result.HTTP = ((int)response.StatusCode).ToString(CultureInfo.InvariantCulture);
+                        output.AppendLine("HTTP: " + result.HTTP);
                         output.AppendLine("Headers elapsed: " + watch.ElapsedMilliseconds + " ms");
                         response.EnsureSuccessStatusCode();
                         using (var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
                         {
-                            var buffer = new byte[129];
+                            var buffer = new byte[target.Format == "text" ? 129 : 16385];
                             int total = 0;
                             while (total < buffer.Length)
                             {
@@ -208,23 +305,51 @@ namespace NewYearFireworks
                                 if (read == 0) break;
                                 total += read;
                             }
-                            IPAddress address;
-                            string value = Encoding.UTF8.GetString(buffer, 0, total).Trim();
-                            if (total >= buffer.Length || !IPAddress.TryParse(value, out address))
-                                output.AppendLine("Response is not a plain IP address (max 128 bytes).");
-                            else
+                            if (total >= buffer.Length) throw new InvalidDataException("Response exceeds allowed size.");
+                            string value = Encoding.UTF8.GetString(buffer, 0, total).Trim().TrimStart('\uFEFF');
+                            string ip = value;
+                            if (target.Format != "text")
                             {
-                                output.AppendLine("Server-reported IP: " + address);
-                                output.AppendLine("Reported address family: " + address.AddressFamily);
+                                var json = new JavaScriptSerializer { MaxJsonLength = 16384, RecursionLimit = 16 }.DeserializeObject(value) as IDictionary<string, object>;
+                                if (json == null) throw new InvalidDataException("Expected a JSON object.");
+                                ip = JsonField(json, "ip");
+                                if (target.Format == "ipgeo")
+                                    result.Country = JsonField(json, "country");
+                                else
+                                {
+                                    object geo;
+                                    var details = json.TryGetValue("geo", out geo) ? geo as IDictionary<string, object> : null;
+                                    result.Country = JsonField(details, "countryCode");
+                                    if (string.IsNullOrWhiteSpace(result.Country)) result.Country = JsonField(details, "country");
+                                    result.ASN = JsonField(details, "asn");
+                                    result.Organization = JsonField(details, "org");
+                                    if (string.IsNullOrWhiteSpace(result.Organization)) result.Organization = JsonField(details, "isp");
+                                }
                             }
+                            IPAddress address;
+                            if (!IPAddress.TryParse(ip, out address)) throw new InvalidDataException("Response does not contain a valid IP address.");
+                            result.IP = address.ToString();
+                            output.AppendLine("Reported address family: " + address.AddressFamily);
+                            result.Status = "OK";
                         }
                     }
                 }
             }
-            catch (Exception ex) { output.AppendLine("Test failed: " + ex.GetBaseException().Message); }
-            output.AppendLine("Total elapsed: " + watch.ElapsedMilliseconds + " ms");
+            catch (OperationCanceledException) { result.Status = "Timeout / отмена"; }
+            catch (Exception ex) { result.Status = ex.GetBaseException().Message; }
+            if (string.IsNullOrWhiteSpace(result.Country)) result.Country = "—";
+            if (string.IsNullOrWhiteSpace(result.ASN)) result.ASN = "—";
+            if (string.IsNullOrWhiteSpace(result.Organization)) result.Organization = "—";
+            result.Elapsed = watch.ElapsedMilliseconds + " ms";
+            output.AppendLine("Server-reported IP: " + result.IP);
+            output.AppendLine("Country (service data): " + result.Country);
+            output.AppendLine("ASN (service data): " + result.ASN);
+            output.AppendLine("Organization (service data): " + result.Organization);
+            output.AppendLine("Result: " + result.Status);
+            output.AppendLine("Total elapsed: " + result.Elapsed);
             output.AppendLine("Only this request; not a VPN peer or other application's connection.");
-            return output.ToString();
+            result.Detail = output.ToString();
+            return result;
         }
 
         private async Task CaptureAsync()
@@ -242,7 +367,7 @@ namespace NewYearFireworks
                         + Environment.NewLine + CompareSnapshots(previousSnapshot, current);
                 previousSnapshot = current;
                 previousTime = time;
-                report.Text = "Arena76 Network Lab 0.3 — manual local snapshot" + Environment.NewLine
+                report.Text = "Arena76 Network Lab 0.4 — manual local snapshot" + Environment.NewLine
                     + "Time: " + time + Environment.NewLine + current;
                 report.ScrollToHome();
                 changes.ScrollToHome();
