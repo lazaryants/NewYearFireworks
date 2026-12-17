@@ -19,7 +19,7 @@ if ($Thumbprint -notmatch '^[0-9A-F]{40}$') {
     throw 'Expected a 40-character certificate thumbprint.'
 }
 if (-not $SignTool) {
-    $SignTool = Get-ChildItem -Path (Join-Path PLACEHOLDER 'Windows Kits\10\bin') -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
+    $SignTool = Get-ChildItem -Path (Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin') -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
         Where-Object { $_.Directory.Name -eq 'x64' } |
         Sort-Object FullName -Descending |
         Select-Object -First 1 -ExpandProperty FullName

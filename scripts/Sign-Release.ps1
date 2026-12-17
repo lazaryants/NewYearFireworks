@@ -14,7 +14,7 @@ $project = Split-Path -Parent $PSScriptRoot
 $signScript = Join-Path $PSScriptRoot 'Sign-File.ps1'
 $projectFile = Join-Path $project 'NewYearFireworks.csproj'
 $installerFile = Join-Path $project 'installer\NewYearFireworks.iss'
-$pf86 = PLACEHOLDER
+$pf86 = ${env:ProgramFiles(x86)}
 
 if (-not $Thumbprint) {
     $Thumbprint = (Get-Content -LiteralPath (Join-Path $env:USERPROFILE 'Arena76-Signing\thumbprint.txt') -Raw).Trim()
