@@ -224,7 +224,11 @@ namespace NewYearFireworks
         {
             try
             {
-                var encoding = Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.OEMCodePage);
+                // route.exe and netsh.exe do not necessarily use the same output encoding.
+                // The Windows 11 test showed UTF-8 from netsh and OEM from route.
+                var encoding = string.Equals(executable, "netsh.exe", StringComparison.OrdinalIgnoreCase)
+                    ? Encoding.UTF8
+                    : Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.OEMCodePage);
                 var start = new ProcessStartInfo
                 {
                     FileName = Path.Combine(Environment.SystemDirectory, executable),
