@@ -1,5 +1,9 @@
 using System;
 using System.IO;
+using System.Diagnostics;
+using System.Globalization;
+using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using System.Linq;
 using System.Net.NetworkInformation;
 using System.Text;
@@ -16,13 +20,17 @@ namespace NewYearFireworks
     internal sealed class NetworkLabWindow : Window
     {
         private readonly TextBox report;
+        private readonly TextBox changes;
+        private readonly TabControl tabs;
+        private string previousSnapshot;
+        private string previousTime;
         private readonly Button capture;
         private readonly Button export;
         private readonly TextBlock status;
 
         public NetworkLabWindow()
         {
-            Title = "Arena76 Network Lab 0.1 — локальная диагностика";
+            Title = "Arena76 Network Lab 0.2 — локальная диагностика";
             Width = 900;
             Height = 650;
             MinWidth = 450;
@@ -35,7 +43,7 @@ namespace NewYearFireworks
             var header = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
             header.Children.Add(new TextBlock
             {
-                Text = "Network Lab 0.1",
+                Text = "Network Lab 0.2",
                 FontSize = 25,
                 FontWeight = FontWeights.SemiBold
             });
@@ -80,7 +88,22 @@ namespace NewYearFireworks
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
                 Padding = new Thickness(8)
             };
-            root.Children.Add(report);
+            changes = new TextBox
+            {
+                IsReadOnly = true,
+                AcceptsReturn = true,
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 13,
+                TextWrapping = TextWrapping.NoWrap,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Padding = new Thickness(8),
+                Text = "Сделайте два снимка для сравнения."
+            };
+            tabs = new TabControl();
+            tabs.Items.Add(new TabItem { Header = "Полный снимок", Content = report });
+            tabs.Items.Add(new TabItem { Header = "Изменения", Content = changes });
+            root.Children.Add(tabs);
             Content = root;
         }
 
@@ -91,15 +114,25 @@ namespace NewYearFireworks
             status.Text = "Чтение локальных параметров Windows…";
             try
             {
-                report.Text = await Task.Run(() => ReadSnapshot());
+                string current = await Task.Run(() => ReadSnapshot());
+                string time = DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss zzz");
+                changes.Text = previousSnapshot == null
+                    ? "Первый снимок. Сделайте следующий для сравнения."
+                    : "Previous: " + previousTime + Environment.NewLine + "Current: " + time
+                        + Environment.NewLine + CompareSnapshots(previousSnapshot, current);
+                previousSnapshot = current;
+                previousTime = time;
+                report.Text = "Arena76 Network Lab 0.2 — manual local snapshot" + Environment.NewLine
+                    + "Time: " + time + Environment.NewLine + current;
                 report.ScrollToHome();
+                changes.ScrollToHome();
                 export.IsEnabled = true;
-                status.Text = "Снимок готов. Новый снимок заменит предыдущий в окне; сохраните его при необходимости.";
+                status.Text = "Снимок готов. Вкладка «Изменения» сравнивает его с предыдущим. Сохранение — только вручную.";
             }
             catch (Exception ex)
             {
-                report.Text = "";
-                status.Text = "Не удалось получить снимок: " + ex.Message;
+                export.IsEnabled = !string.IsNullOrEmpty(report.Text);
+                status.Text = "Не удалось получить новый снимок: " + ex.Message;
             }
             finally
             {
@@ -118,8 +151,7 @@ namespace NewYearFireworks
             var output = new StringBuilder();
             var interfaces = NetworkInterface.GetAllNetworkInterfaces()
                 .OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToArray();
-            output.AppendLine("Arena76 Network Lab 0.1 — manual local snapshot");
-            output.AppendLine("Time: " + DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss zzz"));
+            output.AppendLine("[Interfaces]");
             output.AppendLine("Interfaces: " + interfaces.Length);
             output.AppendLine("Types are reported by Windows, not a VPN detection result.");
             output.AppendLine();
@@ -127,6 +159,7 @@ namespace NewYearFireworks
             foreach (var nic in interfaces)
             {
                 output.AppendLine(new string('=', 65));
+                output.AppendLine("[Adapter: " + nic.Name + "]");
                 output.AppendLine("Name: " + nic.Name);
                 output.AppendLine("Description: " + nic.Description);
                 output.AppendLine("Type: " + nic.NetworkInterfaceType);
@@ -149,7 +182,111 @@ namespace NewYearFireworks
                 }
                 output.AppendLine();
             }
+            output.AppendLine("[IPv4 routes]");
+            output.AppendLine(ReadLocalCommand("route.exe", "PRINT -4"));
+            output.AppendLine("[IPv6 routes]");
+            output.AppendLine(ReadLocalCommand("route.exe", "PRINT -6"));
+            output.AppendLine("[Current user proxy settings]");
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings", false))
+                {
+                    if (key == null) output.AppendLine("Internet Settings key unavailable.");
+                    else
+                    {
+                        output.AppendLine("ProxyEnable: " + RegistryValue(key, "ProxyEnable"));
+                        output.AppendLine("ProxyServer: " + RegistryValue(key, "ProxyServer"));
+                        output.AppendLine("ProxyOverride: " + RegistryValue(key, "ProxyOverride"));
+                        // Do not display PAC URLs: they may contain private tokens or paths.
+                        output.AppendLine("AutoConfigURL configured: " +
+                            (!string.IsNullOrWhiteSpace(Convert.ToString(key.GetValue("AutoConfigURL"))) ? "yes" : "no"));
+                        output.AppendLine("AutoDetect value (if present): " + RegistryValue(key, "AutoDetect"));
+                    }
+                }
+            }
+            catch (Exception ex) { output.AppendLine("Proxy settings unavailable: " + ex.Message); }
+            output.AppendLine("Registry values are not proof of effective proxy use; PAC/WPAD not evaluated.");
+            output.AppendLine("[WinHTTP proxy]");
+            output.AppendLine(ReadLocalCommand("netsh.exe", "winhttp show proxy"));
             return output.ToString();
+        }
+
+        private static string RegistryValue(RegistryKey key, string name)
+        {
+            object value = key.GetValue(name);
+            if (value == null) return "(not set)";
+            // Mask URI user-info if present in a manually configured proxy string.
+            return Regex.Replace(Convert.ToString(value, CultureInfo.InvariantCulture),
+                @"(?i)(?:[^;\s=:/]+:[^;\s@/]+@)", "[redacted]@");
+        }
+
+        private static string ReadLocalCommand(string executable, string arguments)
+        {
+            try
+            {
+                var encoding = Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.OEMCodePage);
+                var start = new ProcessStartInfo
+                {
+                    FileName = Path.Combine(Environment.SystemDirectory, executable),
+                    Arguments = arguments,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    StandardOutputEncoding = encoding,
+                    StandardErrorEncoding = encoding
+                };
+                using (var process = Process.Start(start))
+                {
+                    var stdout = process.StandardOutput.ReadToEndAsync();
+                    var stderr = process.StandardError.ReadToEndAsync();
+                    if (!process.WaitForExit(5000))
+                    {
+                        try { process.Kill(); } catch (InvalidOperationException) { }
+                        return "Command timed out.";
+                    }
+                    if (!Task.WaitAll(new Task[] { stdout, stderr }, 2000))
+                        return "Command output timed out.";
+                    if (process.ExitCode != 0)
+                        return "Command failed (" + process.ExitCode + "): " + stderr.Result.Trim();
+                    return stdout.Result.TrimEnd();
+                }
+            }
+            catch (Exception ex) { return "Command unavailable: " + ex.Message; }
+        }
+
+        private static SortedSet<string> ComparableLines(string snapshot)
+        {
+            var lines = new SortedSet<string>(StringComparer.Ordinal);
+            string section = "";
+            foreach (string raw in snapshot.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None))
+            {
+                string line = Regex.Replace(raw.Trim(), @"\s+", " ");
+                if (line.Length == 0 || line.All(c => c == '=' || c == '-')) continue;
+                if (line.StartsWith("[") && line.EndsWith("]"))
+                {
+                    section = line;
+                    lines.Add(section);
+                }
+                else lines.Add(section + " " + line);
+            }
+            return lines;
+        }
+
+        private static string CompareSnapshots(string previous, string current)
+        {
+            var before = ComparableLines(previous);
+            var after = ComparableLines(current);
+            var removed = before.Except(after).ToArray();
+            var added = after.Except(before).ToArray();
+            var text = new StringBuilder();
+            text.AppendLine("Line comparison; not a semantic route comparison.");
+            text.AppendLine("Removed: " + removed.Length + "; Added: " + added.Length);
+            if (removed.Length == 0 && added.Length == 0)
+                text.AppendLine("No differences in displayed values.");
+            foreach (string line in removed) text.AppendLine("- " + line);
+            foreach (string line in added) text.AppendLine("+ " + line);
+            return text.ToString();
         }
 
         private void SaveReport()
@@ -166,7 +303,7 @@ namespace NewYearFireworks
             if (dialog.ShowDialog(this) != true) return;
             try
             {
-                File.WriteAllText(dialog.FileName, report.Text, new UTF8Encoding(true));
+                File.WriteAllText(dialog.FileName, report.Text + Environment.NewLine + "[Comparison]" + Environment.NewLine + changes.Text, new UTF8Encoding(true));
                 status.Text = "Снимок сохранён. Перед передачей файла проверьте адреса и имена интерфейсов.";
             }
             catch (Exception ex)
