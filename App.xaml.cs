@@ -12,6 +12,15 @@ namespace NewYearFireworks
         protected override void OnStartup(StartupEventArgs e)
         {
             base.OnStartup(e);
+            // Explicit diagnostic mode only; no startup registration or background collection.
+            if (Array.Exists(e.Args, arg => string.Equals(arg, "--network-lab", StringComparison.OrdinalIgnoreCase)))
+            {
+                ShutdownMode = ShutdownMode.OnMainWindowClose;
+                var lab = new NetworkLabWindow();
+                MainWindow = lab;
+                lab.Show();
+                return;
+            }
             if (Array.Exists(e.Args, arg => string.Equals(arg,
                 "--remove-autostart", StringComparison.OrdinalIgnoreCase)))
             {

@@ -103,6 +103,7 @@
   
   <ItemGroup>
     <Compile Include="FireworkAudio.cs" />
+    <Compile Include="NetworkLabWindow.cs" />
     <Resource Include="Assets\NewYearFireworks.ico" />
 
     <EmbeddedResource Include="Sounds\burst1.wav" />
